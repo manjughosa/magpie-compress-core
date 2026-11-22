@@ -41,7 +41,7 @@ Run in ascending `stackPriority`. Each one switches and tunes on its own.
 
 LLMLingua-2 and OmniGlyph remain unavailable with their missing requirements shown on the panel. LLM Compressor is an optional backend: without a model it does nothing and sends no request.
 
-The default set is lossless strategies plus RTK / Codex Tool Output / Read Lifecycle — that is `ccr`, `lite`, `headroom`, `rtk`, `codex-responses`, `read-lifecycle` on, everything else off (`session-dedup` included). Read Lifecycle folds only old reads superseded by a later Read or Write of the same path, leaving a one-line marker; it changes history prefixes, so disable it separately if caching matters more. Do not combine RTK with Magpie's official RTK. Relevance, Caveman, Aggressive, Ultra and Ionizer remain individually selectable rather than stacked globally.
+A fresh install uses the Safe preset below: `session-dedup`, `ccr`, `lite` and `headroom` are on, everything else is off. Enable RTK, Codex Tool Output, Read Lifecycle or prose-pruning strategies individually when needed. Read Lifecycle folds only old reads superseded by a later Read or Write of the same path, leaving a one-line marker; it changes history prefixes. Do not combine RTK with Magpie's official RTK.
 
 For the optional LLM backend set options such as `"llm": {"enabled": true, "model": "group/deepseek-v4.1-flash", "timeoutMs": 12000}`. Only the trusted Bun host calls it, using local `http://127.0.0.1:3425/v1` by default; the synchronous moejs fallback never waits for it.
 

@@ -24,8 +24,9 @@ import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import { dirname, join } from "node:path"
 import { check } from "./helpers.mjs"
-import { ENGINES } from "../catalog.js"
+import { ENGINES, presetStrategies } from "../catalog.js"
 import { REGISTRY } from "../engines/index.js"
+import { DEFAULT_STRATEGIES } from "../pipeline.js"
 
 const here = dirname(fileURLToPath(import.meta.url))
 const ENGINES_DIR = join(here, "..", "engines")
@@ -184,5 +185,16 @@ export function run() {
       }
     }
     check("C-13 面板显示的默认值与实现默认值一致", mismatches.length === 0, mismatches.join(" | "))
+  }
+
+  // C-14：未写 strategies 时，运行时和配置示例都必须就是面板所说的 safe。
+  {
+    const safe = presetStrategies("safe")
+    const pkg = JSON.parse(readFileSync(join(here, "..", "package.json"), "utf8"))
+    const example = pkg.magpie.options.strategies
+    const mismatches = ENGINES.filter(e =>
+      DEFAULT_STRATEGIES[e.id] !== safe[e.id] || example[e.id] !== safe[e.id]
+    ).map(e => e.id)
+    check("C-14 运行时默认策略与 package 示例都等于 safe 档", mismatches.length === 0, mismatches.join(" | "))
   }
 }

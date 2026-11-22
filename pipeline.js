@@ -64,20 +64,18 @@ function overLimit(body, maxBytes) {
   return exact > maxBytes ? exact : false
 }
 // 默认档在这里说一次。package.json 的 magpie.options.strategies、README 的「预设」段
-// 是同一张表。引擎自己声明 defaultOn 的那种写法会把默认行为拆成两处，然后两边分家：
-// README 说 session-dedup 是关的，magpie 没被改过 options、传的就是 {}，于是它开着跑，
-// 每个请求先花 250 ms 等它，再原样发出去。round-4 review 的 B1 就是这条。
+// 是同一张表，必须都等于 catalog.presetStrategies("safe")；config-contract C-14 盯着。
 export const DEFAULT_STRATEGIES = Object.freeze({
-  "session-dedup": false,
+  "session-dedup": true,
   ccr: true,
   lite: true,
-  rtk: true,
-  "codex-responses": true,
+  rtk: false,
+  "codex-responses": false,
   headroom: true,
   "leanctx-structured": false,
   relevance: false,
   caveman: false,
-  "read-lifecycle": true,
+  "read-lifecycle": false,
   aggressive: false,
   llmlingua: false,
   ultra: false,

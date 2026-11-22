@@ -154,24 +154,6 @@
     return out;
   }
 
-  // engines/lite.js
-  var lite_exports = {};
-  __export(lite_exports, {
-    apply: () => apply,
-    applyLiteCompression: () => applyLiteCompression,
-    collapseWhitespace: () => collapseWhitespace,
-    compressToolResults: () => compressToolResults,
-    configSchema: () => configSchema,
-    createCompressionStats: () => createCompressionStats,
-    dedupSystemPrompt: () => dedupSystemPrompt,
-    id: () => id,
-    isUsableLiteMaxToolLength: () => isUsableLiteMaxToolLength,
-    isVisionModelId: () => isVisionModelId,
-    removeRedundantContent: () => removeRedundantContent,
-    replaceImageUrls: () => replaceImageUrls,
-    resolveLiteMaxToolLength: () => resolveLiteMaxToolLength
-  });
-
   // adapter.js
   function conversationView(body, protocol) {
     if (!body || typeof body !== "object") return null;
@@ -286,6 +268,13 @@
       }
     }
   }
+  function pushGeminiResponseSegments(response, segments, index) {
+    if (!response || typeof response !== "object") return;
+    for (const [key, value] of Object.entries(response)) {
+      if (typeof value === "string") push(segments, response, key, "tool", true, index);
+      else if (value && typeof value === "object") pushGeminiResponseSegments(value, segments, index);
+    }
+  }
   function geminiSegments(body, segments) {
     if (body.systemInstruction && typeof body.systemInstruction === "object" && Array.isArray(body.systemInstruction.parts)) {
       for (const part of body.systemInstruction.parts) {
@@ -303,12 +292,30 @@
       for (const part of c.parts) {
         if (part && typeof part === "object" && typeof part.text === "string") {
           push(segments, part, "text", role, false, i);
+        } else if (part && typeof part === "object" && part.functionResponse && typeof part.functionResponse === "object") {
+          pushGeminiResponseSegments(part.functionResponse.response, segments, i);
         }
       }
     }
   }
 
   // engines/lite.js
+  var lite_exports = {};
+  __export(lite_exports, {
+    apply: () => apply,
+    applyLiteCompression: () => applyLiteCompression,
+    collapseWhitespace: () => collapseWhitespace,
+    compressToolResults: () => compressToolResults,
+    configSchema: () => configSchema,
+    createCompressionStats: () => createCompressionStats,
+    dedupSystemPrompt: () => dedupSystemPrompt,
+    id: () => id,
+    isUsableLiteMaxToolLength: () => isUsableLiteMaxToolLength,
+    isVisionModelId: () => isVisionModelId,
+    removeRedundantContent: () => removeRedundantContent,
+    replaceImageUrls: () => replaceImageUrls,
+    resolveLiteMaxToolLength: () => resolveLiteMaxToolLength
+  });
   var DEFAULT_MAX_TOOL_LENGTH = 2e3;
   var MIN_MAX_TOOL_LENGTH = 256;
   var MAX_MAX_TOOL_LENGTH = 1e6;
@@ -759,6 +766,9 @@
         for (const nested of tool.tools) out.push(...toolNames(nested));
       }
       return out;
+    }
+    if (Array.isArray(tool.functionDeclarations)) {
+      for (const declaration of tool.functionDeclarations) out.push(...toolNames(declaration));
     }
     if (typeof tool.name === "string") out.push(tool.name);
     if (tool.function && typeof tool.function.name === "string") out.push(tool.function.name);
@@ -1217,15 +1227,9 @@
       minBlockChars
     }, store);
   }
-  function applySessionDedup(body, stepConfig, agent) {
-    stepConfig = stepConfig || {};
-    if (stepConfig["enabled"] === false) return { body, compressed: false, stats: null };
+  function compressMessages(messages, stepConfig, canRetrieve) {
     const minBlockChars = typeof stepConfig["minBlockChars"] === "number" ? stepConfig["minBlockChars"] : DEFAULT_MIN_BLOCK_CHARS;
     const preserveCurrentTurn = stepConfig["preserveCurrentTurn"] === true;
-    const messages = body["messages"];
-    if (!Array.isArray(messages) || messages.length === 0) {
-      return { body, compressed: false, stats: null };
-    }
     const start = Date.now();
     const budgetMs = typeof stepConfig["timeBudgetMs"] === "number" ? stepConfig["timeBudgetMs"] : 0;
     const deadline = typeof stepConfig["deadlineAt"] === "number" ? stepConfig["deadlineAt"] : budgetMs > 0 ? start + budgetMs : 0;
@@ -1242,18 +1246,53 @@
       exactMessages,
       stepConfig,
       minBlockChars,
-      callerCanRetrieve(body, agent),
+      canRetrieve,
       store
     );
-    if (dedupCount + fuzzyCount === 0) return { body, compressed: false, stats: null, blockMap, dedupMap };
-    const newBody = { ...body, messages: finalMessages };
-    const durationMs = Math.round(Date.now() - start);
+    if (dedupCount + fuzzyCount === 0) {
+      return { messages, compressed: false, stats: null, blockMap, dedupMap, dedupCount, fuzzyCount };
+    }
     const techniques = ["session-dedup"];
     if (fuzzyCount > 0) techniques.push("fuzzy-dedup");
-    const stats = createCompressionStats(body, newBody, "stacked", techniques);
-    stats.durationMs = durationMs;
     for (const [k, v] of store) blockMap.set(k, v);
-    return { body: newBody, compressed: true, stats, dedupCount, fuzzyCount, blockMap };
+    return {
+      messages: finalMessages,
+      compressed: true,
+      dedupCount,
+      fuzzyCount,
+      dedupMap,
+      blockMap,
+      techniques,
+      durationMs: Math.round(Date.now() - start)
+    };
+  }
+  function finishStats(r, originalBody, compressedBody) {
+    const stats = createCompressionStats(originalBody, compressedBody, "stacked", r.techniques);
+    stats.durationMs = r.durationMs;
+    return stats;
+  }
+  function applySessionDedup(body, stepConfig, agent) {
+    stepConfig = stepConfig || {};
+    if (stepConfig["enabled"] === false) return { body, compressed: false, stats: null };
+    const messages = body["messages"];
+    if (!Array.isArray(messages) || messages.length === 0) return { body, compressed: false, stats: null };
+    const r = compressMessages(messages, stepConfig, callerCanRetrieve(body, agent));
+    if (!r.compressed) return { ...r, body };
+    const newBody = { ...body, messages: r.messages };
+    return { ...r, body: newBody, stats: finishStats(r, body, newBody) };
+  }
+  function applySessionDedupSegments(body, ctx, stepConfig) {
+    stepConfig = stepConfig || {};
+    if (stepConfig["enabled"] === false) return { body, compressed: false, stats: null };
+    const view = conversationView(body, ctx && ctx.protocol);
+    if (!view) return { body, compressed: false, stats: null };
+    const segments = view.segments.filter((seg) => seg.index >= 0);
+    if (segments.length === 0) return { body, compressed: false, stats: null };
+    const messages = segments.map((seg) => ({ role: seg.role, content: seg.text }));
+    const r = compressMessages(messages, stepConfig, callerCanRetrieve(body, ctx && ctx.agent));
+    if (!r.compressed) return { ...r, body };
+    for (let i = 0; i < segments.length; i++) segments[i].set(r.messages[i].content);
+    return { ...r, body, stats: finishStats(r, { messages }, { messages: r.messages }) };
   }
   function restoreDedup(text, map) {
     return text.replace(
@@ -1289,9 +1328,10 @@
   ];
   function apply2(body, ctx, cfg) {
     if (!body || typeof body !== "object") return false;
-    const r = applySessionDedup(body, cfg, ctx && ctx.agent);
+    const hasMessages = Array.isArray(body.messages) && body.messages.length > 0;
+    const r = hasMessages ? applySessionDedup(body, cfg, ctx && ctx.agent) : applySessionDedupSegments(body, ctx, cfg);
     if (!r.compressed) return false;
-    body.messages = r.body.messages;
+    if (hasMessages) body.messages = r.body.messages;
     if (ctx && ctx.state) {
       const map = Object.fromEntries(r.dedupMap || []);
       for (const [k, v] of r.blockMap || []) if (!(k in map)) map[k] = v;
@@ -9694,16 +9734,16 @@ ${GCF_FENCE_CLOSE}`;
     return exact > maxBytes ? exact : false;
   }
   var DEFAULT_STRATEGIES = Object.freeze({
-    "session-dedup": false,
+    "session-dedup": true,
     ccr: true,
     lite: true,
-    rtk: true,
-    "codex-responses": true,
+    rtk: false,
+    "codex-responses": false,
     headroom: true,
     "leanctx-structured": false,
     relevance: false,
     caveman: false,
-    "read-lifecycle": true,
+    "read-lifecycle": false,
     aggressive: false,
     llmlingua: false,
     ultra: false,

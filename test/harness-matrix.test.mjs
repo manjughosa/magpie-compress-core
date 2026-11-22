@@ -176,6 +176,13 @@ const FIXTURES = [
     "chat"
   ),
   fixture(
+    "gemini (原生 functionDeclarations)",
+    { ...contentBody("gemini"), tools: [{ functionDeclarations: [{ name: RETRIEVE }] }] },
+    "gemini",
+    "direct",
+    "gemini"
+  ),
+  fixture(
     "gemini (顶层 name)",
     { ...contentBody("gemini"), tools: [{ name: RETRIEVE }] },
     "gemini",
@@ -559,7 +566,7 @@ export async function run() {
 
   // ── H-07 不可达时仍然压缩 = 有损，必须继续跳过 ──────────────────────────
   {
-    const body = clone(FIXTURES[11].body) // hindsight：无工具声明
+    const body = clone(FIXTURES.find(f => f.name.startsWith("hindsight")).body)
     const r = applyCcr(body, {}, { protocol: "chat", agent: "hindsight" })
     check("H-07 不可达 → 不压", r.compressed === false)
     check("H-07 reason=no_retrieve_tool", r.gateReason === "no_retrieve_tool", String(r.gateReason))

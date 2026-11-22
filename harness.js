@@ -38,6 +38,9 @@ function toolNames(tool) {
     }
     return out
   }
+  if (Array.isArray(tool.functionDeclarations)) {
+    for (const declaration of tool.functionDeclarations) out.push(...toolNames(declaration))
+  }
   if (typeof tool.name === "string") out.push(tool.name)
   if (tool.function && typeof tool.function.name === "string") out.push(tool.function.name)
   // Responses API：{ type: "mcp", server_label: "ccr-retrieve" } 不写全名。

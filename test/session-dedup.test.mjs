@@ -246,8 +246,24 @@ export async function run() {
     check("engine.apply 原地改messages", changed && body.messages[1].content === MARK)
     check("engine.apply state留痕", ctx.state.sessionDedup.dedupCount === 1)
     const ctx2 = ctxFor("responses")
-    const body2 = { input: [{ role: "user", content: BLOCK }] }
-    check("engine.apply 非messages协议不动", !apply(body2, ctx2, {}))
+    const body2 = { input: [{ role: "user", content: BLOCK }, asst(), { role: "user", content: BLOCK }] }
+    check("engine.apply Responses 重复块命中", apply(body2, ctx2, {}) &&
+      body2.input[2].content === MARK)
+    check("engine.apply Responses round-trip", restoreDedup(body2.input[2].content,
+      ctx2.state.sessionDedup.map) === BLOCK)
+    const guarded2 = { input: [{ role: "user", content: BLOCK }, asst(), { role: "user", content: BLOCK }] }
+    check("engine.apply Responses 保护当前轮", !apply(guarded2, ctxFor("responses"), { preserveCurrentTurn: true }))
+
+    const ctx3 = ctxFor("gemini")
+    const body3 = { contents: [
+      { role: "user", parts: [{ text: BLOCK }] },
+      { role: "model", parts: [{ text: "ok" }] },
+      { role: "user", parts: [{ text: BLOCK }] },
+    ] }
+    check("engine.apply Gemini 重复块命中", apply(body3, ctx3, {}) &&
+      body3.contents[2].parts[0].text === MARK)
+    check("engine.apply Gemini round-trip", restoreDedup(body3.contents[2].parts[0].text,
+      ctx3.state.sessionDedup.map) === BLOCK)
   }
 
   // ─── task-2 新增：段落块语义 ───

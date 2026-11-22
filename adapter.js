@@ -151,7 +151,17 @@ function anthropicSegments(body, segments) {
 
 // ---- gemini: Google Generative AI ----
 // body.systemInstruction?: {parts:[{text}]}
-// body.contents: [{role:"user"|"model", parts:[{text}]}]
+// body.contents: [{role:"user"|"model", parts:[{text} | {functionResponse}]}]
+//   functionResponse.response: 任意 Struct；其中的字符串叶子都是 toolOutput 段
+function pushGeminiResponseSegments(response, segments, index) {
+  if (!response || typeof response !== "object") return
+  // FunctionResponse.response 是调用方自定义的 Struct；output/result/content 等字段均可。
+  for (const [key, value] of Object.entries(response)) {
+    if (typeof value === "string") push(segments, response, key, "tool", true, index)
+    else if (value && typeof value === "object") pushGeminiResponseSegments(value, segments, index)
+  }
+}
+
 function geminiSegments(body, segments) {
   if (body.systemInstruction && typeof body.systemInstruction === "object" && Array.isArray(body.systemInstruction.parts)) {
     for (const part of body.systemInstruction.parts) {
@@ -169,6 +179,8 @@ function geminiSegments(body, segments) {
     for (const part of c.parts) {
       if (part && typeof part === "object" && typeof part.text === "string") {
         push(segments, part, "text", role, false, i)
+      } else if (part && typeof part === "object" && part.functionResponse && typeof part.functionResponse === "object") {
+        pushGeminiResponseSegments(part.functionResponse.response, segments, i)
       }
     }
   }

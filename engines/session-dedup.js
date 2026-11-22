@@ -26,10 +26,11 @@
 //      全程 O(文本)，sha256 只对真正替换的块算；候选先按哈希聚类，替换前逐条
 //      slice 比对原文，撞哈希不会错换。
 //
-// 协议覆盖：上游只认 body["messages"]（chat/anthropic）。responses/gemini 无 messages
-// 数组时本引擎不动（与上游一致；扩展覆盖属于后续工作）。
+// 协议覆盖：chat/anthropic 沿用 messages 路径；responses/gemini 通过 adapter 的文本段
+// 映射成临时消息，复用同一份 exact/fuzzy 算法后写回原字段。
 
 import { sha256hex } from "../hash.js"
+import { conversationView } from "../adapter.js"
 import { createCompressionStats } from "./lite.js"
 // 取回能力判定只有一份实现（harness.js）。以前这里抄了一份 ccr 的门控，修分隔符时
 // 两处各改一次，漏一处就变成「这个 harness 好了、那个坏了」。
@@ -442,10 +443,7 @@ function runFuzzyPass(messages, stepConfig, minBlockChars, canRetrieve, store) {
 
 // ─── 主编排（对应上游 sessionDedupEngine.apply） ─────────────────────────────
 
-export function applySessionDedup(body, stepConfig, agent) {
-  stepConfig = stepConfig || {}
-  if (stepConfig["enabled"] === false) return { body, compressed: false, stats: null }
-
+function compressMessages(messages, stepConfig, canRetrieve) {
   const minBlockChars =
     typeof stepConfig["minBlockChars"] === "number" ? stepConfig["minBlockChars"] : DEFAULT_MIN_BLOCK_CHARS
 
@@ -453,20 +451,14 @@ export function applySessionDedup(body, stepConfig, agent) {
   // 同一条消息在下一轮请求里被改写，前缀一变，provider 的缓存全部作废（review
   // blocking 第 2 条）。
   const preserveCurrentTurn = stepConfig["preserveCurrentTurn"] === true
-
-  const messages = body["messages"]
-  if (!Array.isArray(messages) || messages.length === 0) {
-    return { body, compressed: false, stats: null }
-  }
-
   const start = Date.now()
   // 时间盒（moejs 250ms 请求钩子上游的硬约束）：dedup 是 best-effort，
   // 到点即停——已替换的保持正确，未处理的少压缩。上游原话：
   // "skipping the tail only forgoes some compression, never changes output correctness"。
   // No time box by default: a deadline that bites under load turns the same request
-    // into two different request bodies, and a body that changes is a body the
-    // provider's prompt cache can never reuse. Set timeBudgetMs to trade that away.
-    const budgetMs = typeof stepConfig["timeBudgetMs"] === "number" ? stepConfig["timeBudgetMs"] : 0
+  // into two different request bodies, and a body that changes is a body the
+  // provider's prompt cache can never reuse. Set timeBudgetMs to trade that away.
+  const budgetMs = typeof stepConfig["timeBudgetMs"] === "number" ? stepConfig["timeBudgetMs"] : 0
   const deadline =
     typeof stepConfig["deadlineAt"] === "number"
       ? stepConfig["deadlineAt"] // 测试注入：绝对时间戳
@@ -486,23 +478,61 @@ export function applySessionDedup(body, stepConfig, agent) {
     exactMessages,
     stepConfig,
     minBlockChars,
-    callerCanRetrieve(body, agent),
+    canRetrieve,
     store
   )
+  if (dedupCount + fuzzyCount === 0) {
+    return { messages, compressed: false, stats: null, blockMap, dedupMap, dedupCount, fuzzyCount }
+  }
 
-  if (dedupCount + fuzzyCount === 0) return { body, compressed: false, stats: null, blockMap, dedupMap }
-
-  const newBody = { ...body, messages: finalMessages }
-  const durationMs = Math.round(Date.now() - start)
   const techniques = ["session-dedup"]
   if (fuzzyCount > 0) techniques.push("fuzzy-dedup")
-  const stats = createCompressionStats(body, newBody, "stacked", techniques)
-  stats.durationMs = durationMs
-
   // fuzzy store 合流进还原图（exact dedup 的块已在 Pass 1 进入 blockMap）
   for (const [k, v] of store) blockMap.set(k, v)
+  return {
+    messages: finalMessages,
+    compressed: true,
+    dedupCount,
+    fuzzyCount,
+    dedupMap,
+    blockMap,
+    techniques,
+    durationMs: Math.round(Date.now() - start),
+  }
+}
 
-  return { body: newBody, compressed: true, stats, dedupCount, fuzzyCount, blockMap }
+function finishStats(r, originalBody, compressedBody) {
+  const stats = createCompressionStats(originalBody, compressedBody, "stacked", r.techniques)
+  stats.durationMs = r.durationMs
+  return stats
+}
+
+export function applySessionDedup(body, stepConfig, agent) {
+  stepConfig = stepConfig || {}
+  if (stepConfig["enabled"] === false) return { body, compressed: false, stats: null }
+  const messages = body["messages"]
+  if (!Array.isArray(messages) || messages.length === 0) return { body, compressed: false, stats: null }
+
+  const r = compressMessages(messages, stepConfig, callerCanRetrieve(body, agent))
+  if (!r.compressed) return { ...r, body }
+  const newBody = { ...body, messages: r.messages }
+  return { ...r, body: newBody, stats: finishStats(r, body, newBody) }
+}
+
+// Responses / Gemini 没有 messages 数组。把 adapter 的非 system 文本段映射成临时消息，
+// 跑同一份 exact/fuzzy 算法，再按 segment.set 写回；不维护第二套协议遍历或压缩逻辑。
+function applySessionDedupSegments(body, ctx, stepConfig) {
+  stepConfig = stepConfig || {}
+  if (stepConfig["enabled"] === false) return { body, compressed: false, stats: null }
+  const view = conversationView(body, ctx && ctx.protocol)
+  if (!view) return { body, compressed: false, stats: null }
+  const segments = view.segments.filter(seg => seg.index >= 0)
+  if (segments.length === 0) return { body, compressed: false, stats: null }
+  const messages = segments.map(seg => ({ role: seg.role, content: seg.text }))
+  const r = compressMessages(messages, stepConfig, callerCanRetrieve(body, ctx && ctx.agent))
+  if (!r.compressed) return { ...r, body }
+  for (let i = 0; i < segments.length; i++) segments[i].set(r.messages[i].content)
+  return { ...r, body, stats: finishStats(r, { messages }, { messages: r.messages }) }
 }
 
 // ─── round-trip 还原（map 来自 ctx.state；差异说明 4） ───────────────────────
@@ -555,9 +585,12 @@ export const configSchema = [
 
 export function apply(body, ctx, cfg) {
   if (!body || typeof body !== "object") return false
-  const r = applySessionDedup(body, cfg, ctx && ctx.agent)
+  const hasMessages = Array.isArray(body.messages) && body.messages.length > 0
+  const r = hasMessages
+    ? applySessionDedup(body, cfg, ctx && ctx.agent)
+    : applySessionDedupSegments(body, ctx, cfg)
   if (!r.compressed) return false
-  body.messages = r.body.messages
+  if (hasMessages) body.messages = r.body.messages
   if (ctx && ctx.state) {
     // sha → 原文，供 onResponse/测试 round-trip 还原；不进发往供应商的 body
     const map = Object.fromEntries(r.dedupMap || [])
