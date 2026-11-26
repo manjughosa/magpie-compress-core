@@ -218,7 +218,7 @@
     ultra: "启发式 token 级剪枝（约 75%），最激进的纯本地选项。",
     ionizer: "采样式压缩，丢掉低信息片段，保留骨架和关键事实；故意有损。",
     llm: "通过可插拔的 chat-completion 后端压缩散文；默认后端是 no-op，开箱即用不会改请求。",
-    omniglyph: "实验性的上下文转图片编码，只直连 Claude Fable 5；最激进、兼容性最窄，不建议作为通用默认。",
+    omniglyph: "实验性：把历史 ASCII 用户文本转为 1-bit PNG。仅支持原生 Anthropic 的 Claude Fable 5；需确认图片原样直传、文本未缓存。OCR 有损，未知路线或没有收益时保留原文。默认关闭。",
   }
 
   // English card copy and parameter labels. The catalog keeps the Chinese
@@ -239,7 +239,7 @@
     ultra: "Heuristic token-level pruning; the most aggressive local option.",
     ionizer: "Sampling-based compression; deliberately lossy.",
     llm: "Compress prose through a pluggable chat-completion backend; no-op without a backend.",
-    omniglyph: "Experimental context-to-image encoding for Claude Fable 5 only; narrowest compatibility.",
+    omniglyph: "Render historical ASCII user text as a 1-bit PNG; native Anthropic Claude Fable 5 only, default off.",
   }
 
   var NOTE_EN = {
@@ -250,7 +250,7 @@
   var REQUIRES_EN = {
     "需要 @atjsh/llmlingua-2 + ONNX 模型文件，插件宿主里跑不了 worker": "Requires @atjsh/llmlingua-2 + ONNX model files; the plugin host cannot run worker threads",
     "可选：由可信 Bun 宿主配置现有网关的 chat-completion 后端；未配置时 no-op": "Optional: the trusted Bun host can configure a chat-completion backend from the existing gateway; no-op when unconfigured",
-    "需要 omniglyph npm 包与支持图片直传的供应商": "Requires the omniglyph npm package and a provider that accepts inline images",
+    "仅原生 Anthropic + Claude Fable 5；需确认图片原样直传和文本未缓存；仅 ASCII 历史用户文本，OCR 有损": "Native Anthropic + Claude Fable 5 only; confirmed byte-preserving image transport and uncached text required; ASCII user history only, OCR is lossy",
   }
 
   var OPTION_EN = {
@@ -269,6 +269,8 @@
     "轻（lite）": "Light (lite)",
     "标准（full）": "Standard (full)",
     "本机 Magpie": "Local Magpie",
+    "未知或已缓存": "Unknown or cached",
+    "已确认未缓存": "Confirmed uncached",
   }
 
   // [label, description] keyed by strategy id and config field key. Fields whose
@@ -354,7 +356,9 @@
       maxChars: ["Per-segment cap", "Maximum text length handed to the backend."],
     },
     omniglyph: {
-      dpi: ["Render DPI", "Sharpness when converting context to an image."],
+      dpi: ["Render DPI", "72–300; 225 or more doubles glyph pixels. Current single-page capacity then falls below the 8000-character threshold, so the original stays textual."],
+      imagePassthrough: ["Confirm original image transport", "Off by default. Enable only after confirming this route passes the original image without resizing or OCR rewriting. This is an operator declaration, not automatic detection; explicit host rejection still wins."],
+      cachePolicy: ["Text cache status", "Unknown means pass-through. Estimate savings only for input confirmed uncached; cached text can cost less than an image."],
     },
   }
 

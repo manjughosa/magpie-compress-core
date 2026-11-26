@@ -28,6 +28,13 @@ export function run() {
         DIFF_WINDOW: windowSize,
         pick: (zh, en) => lang === "zh" ? zh : en,
       })
+      const reportStart = source.indexOf("  function renderStrategyReport(")
+      const renderReport = vm.runInNewContext("(" + source.slice(reportStart, start).trim() + ")", {
+        pick: (zh, en) => lang === "zh" ? zh : en,
+        U: { el(tag, cls, text) { return { tag, cls, text: text || "", children: [], append(...items) { this.children.push(...items) } } } },
+      })
+      const imageReport = renderReport({ estimatedBeforeTokens: 4000, estimatedAfterTokens: null, tokenEstimation: "unavailable_for_images", strategies: [] })
+      check(`${file}/${lang}: image totals render without a byte-based token estimate`, imageReport.children[0].children[1].text === (lang === "zh" ? "图像 token 另计" : "Image tokens estimated separately"))
       const identical = lang === "zh" ? "逐行一致" : "identical line by line"
       for (const [before, after] of [["A\nA\nB", "A\nB"], ["A\nB", "B\nA"], ["A\nB", "A\nA\nB"]]) {
         const result = diff(before, after)

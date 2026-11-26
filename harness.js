@@ -118,11 +118,15 @@ function contractTexts(body) {
   const take = (value) => {
     if (typeof value === "string") out.push(value)
   }
+  // gemini（Antigravity/agy 实机）：可信契约在 systemInstruction.parts[].text。
+  for (const part of Array.isArray(body.systemInstruction?.parts) ? body.systemInstruction.parts : []) {
+    take(part?.text)
+  }
   take(body.system)
   take(body.instructions)
   if (Array.isArray(body.system)) {
     for (const part of body.system) {
-      if (part && typeof part.text === "string") out.push(part.text)
+      if (part && (part.type === "text" || part.type === "input_text") && typeof part.text === "string") out.push(part.text)
     }
   }
   // chat 的 messages 与 Responses 的 input 都可携带可信工具清单。
@@ -157,15 +161,94 @@ function listedRetrieveIdentifier(text) {
   return null
 }
 
+// Antigravity's generic MCP dispatcher needs both its callable schema and a
+// server-scoped tool listing; a server name or a prose mention alone is not enough.
+function routedMcpRetrieve(body, texts) {
+  const findCaller = (tools) => {
+    if (!Array.isArray(tools)) return null
+    for (const tool of tools) {
+      if (!tool || typeof tool !== "object") continue
+      // gemini: tools[].functionDeclarations[]
+      if (Array.isArray(tool.functionDeclarations)) {
+        const nested = findCaller(tool.functionDeclarations)
+        if (nested) return nested
+        continue
+      }
+      if (tool.type === "namespace") {
+        const nested = findCaller(tool.tools)
+        if (nested) return nested
+        continue
+      }
+      const fn = tool.function || tool
+      if (typeof fn.name !== "string" || !/^(?:[\w.-]+[.:/])?call_mcp_tool$/.test(fn.name)) continue
+      const schema = fn.parameters || fn.input_schema
+      const p = schema?.properties
+      if (schema?.type === "object" && p?.ServerName?.type === "string" &&
+          p?.ToolName?.type === "string" && p?.Arguments &&
+          (!p.Arguments.type || p.Arguments.type === "object")) return fn.name
+    }
+    return null
+  }
+  const caller = findCaller(body?.tools)
+  if (!caller) return null
+  const hasRetrieve = (section) => section.split(/\r?\n/).some(line =>
+    /^\s*(?:[-*+]\s+)?`?omniroute_ccr_retrieve`?(?:\s+[^\r\n]*)?\s*$/.test(line)
+  )
+  for (const text of texts) {
+    for (const block of text.matchAll(/<mcp_servers>\s*([\s\S]*?)<\/mcp_servers>/g)) {
+      const sections = []
+      const serverPattern = /<server\s+name=["']([\w.-]+)["']\s*>([^<]*)<\/server>/g
+      const servers = [...block[1].matchAll(serverPattern)]
+      if (!block[1].replace(serverPattern, "").trim()) {
+        for (const xml of servers) if (["ccr-retrieve", "ccr_retrieve"].includes(xml[1])) {
+          sections.push({ server: xml[1], text: xml[2] })
+        }
+      }
+      let section = null
+      // Live agy contract contains placeholder tags like <appDataDir>/<toolName>;
+      // only actual <server ...> tags force the XML branch.
+      const lines = /<server[\s>]/.test(block[1]) ? [] : block[1].split(/\r?\n/)
+      for (const line of lines) {
+        const header = /^(#{1,6})\s+(.+?)\s*$/.exec(line.trim())
+        if (header || /^\s*<server[\s>]/.test(line)) section = null
+        if (header) {
+          // Real agy uses "# ccr-retrieve" with Eager:/Lazy: groups; also accept
+          // "## ccr-retrieve" headings. Skip the documented placeholder header.
+          const name = header[2].replace(/[`*]/g, "").trim()
+          if (["ccr-retrieve", "ccr_retrieve"].includes(name)) {
+            section = { server: name, text: "" }
+            sections.push(section)
+          }
+        } else if (section) {
+          // Eager:/Lazy: group labels are not tool names.
+          if (/^(?:Eager|Lazy)\s*:\s*$/.test(line.trim())) continue
+          section.text += line + "\n"
+        }
+      }
+      for (const section of sections) if (hasRetrieve(section.text)) {
+        return {
+          toolName: CCR_RETRIEVE_TOOL_NAME,
+          callHint: `call \`${caller}\` with ServerName \"${section.server}\", ToolName \"${CCR_RETRIEVE_TOOL_NAME}\", and Arguments { hash }`,
+        }
+      }
+    }
+  }
+  return null
+}
+
 /**
  * 延迟加载的 retrieve 工具是否可达。返回 null 或 { callHint, toolName }。
  */
 export function callerAdvertisesDeferredRetrieve(body) {
   const texts = contractTexts(body)
   if (texts.length === 0) return null
-  const hasDeferredMarker = texts.some((text) => DEFERRED_MARKER_RE.test(text))
+  const routed = routedMcpRetrieve(body, texts)
+  if (routed) return routed
+  // A failed server-scoped contract must not fall through to the unscoped ToolSearch list.
+  const deferredTexts = texts.map(text => text.replace(/<mcp_servers>[\s\S]*?(?:<\/mcp_servers>|$)/g, ""))
+  const hasDeferredMarker = deferredTexts.some((text) => DEFERRED_MARKER_RE.test(text))
   if (!hasDeferredMarker) return null
-  for (const text of texts) {
+  for (const text of deferredTexts) {
     const name = listedRetrieveIdentifier(text)
     if (name) {
       return {

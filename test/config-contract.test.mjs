@@ -48,6 +48,7 @@ const SOURCES = {
   llm: "llm.js",
   ccr: "ccr/index.js",
   "read-lifecycle": "read-lifecycle.js",
+  omniglyph: "omniglyph.js",
 }
 
 // enabled 是通用开关，面板另有独立的开关按钮，gen-page-catalog 会把它过滤掉。

@@ -8,6 +8,7 @@
 //   index:      position of the owning message inside its conversation array
 //               (system-level segments get -1)
 //   set(next):  writes the (possibly compressed) text back in place
+//   replaceContent?(blocks): replaces an Anthropic user-text segment with content blocks
 //
 // Supported ctx.protocol values: "chat" | "responses" | "anthropic" | "gemini".
 // Unknown protocols yield an empty view so engines no-op.
@@ -23,7 +24,7 @@ export function conversationView(body, protocol) {
   return { protocol, body, segments }
 }
 
-function push(segments, holder, key, role, toolOutput, index) {
+function push(segments, holder, key, role, toolOutput, index, replaceContent) {
   const text = holder[key]
   if (typeof text !== "string" || text.length === 0) return
   segments.push({
@@ -31,6 +32,7 @@ function push(segments, holder, key, role, toolOutput, index) {
     role,
     toolOutput,
     index,
+    replaceContent,
     set(next) {
       if (typeof next === "string" && next !== holder[key]) holder[key] = next
     },
@@ -127,12 +129,20 @@ function anthropicSegments(body, segments) {
     if (!m || typeof m !== "object") continue
     const role = normRole(m.role)
     if (typeof m.content === "string") {
-      push(segments, m, "content", role, false, i)
+      push(segments, m, "content", role, false, i, role === "user" ? blocks => {
+        if (Array.isArray(blocks)) m.content = blocks
+      } : undefined)
     } else if (Array.isArray(m.content)) {
       for (const part of m.content) {
         if (!part || typeof part !== "object") continue
         if (part.type === "text" && typeof part.text === "string") {
-          push(segments, part, "text", role, false, i)
+          push(segments, part, "text", role, false, i, role === "user" ? blocks => {
+            const at = m.content.indexOf(part)
+            if (at < 0 || !Array.isArray(blocks)) return
+            const replacements = blocks.map(block => ({ ...block }))
+            if (part.cache_control && replacements.length) replacements[replacements.length - 1].cache_control = part.cache_control
+            m.content.splice(at, 1, ...replacements)
+          } : undefined)
         } else if (part.type === "tool_result") {
           if (typeof part.content === "string") {
             push(segments, part, "content", "tool", true, i)

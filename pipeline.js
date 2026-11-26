@@ -187,6 +187,7 @@ function reasonFor(engine, ctx) {
   if (engine.id === "leanctx-structured") return "no_eligible_structured_tool_output"
   if (engine.id === "session-dedup") return "no_repeat_eligible_block"
   if (engine.id === "ccr") return ctx.state?.ccrGateReason || "nothing_to_remove"
+  if (engine.id === "omniglyph") return ctx.state?.omniglyph?.reason || "nothing_to_remove"
   if (engine.id === "rtk") return "no_matching_tool_output_filter"
   // 其余引擎只会返回 false，管线无从知道具体原因，就别冒用别人的原因文案。
   return "nothing_to_remove"
@@ -270,7 +271,7 @@ export async function runPipelineAsync(body, ctx, options = {}, beforeBody = nul
     record.afterBytes = afterBytes
     record.savedBytes = Math.max(0, record.beforeBytes - afterBytes)
     record.savedPct = record.beforeBytes ? Math.round((record.beforeBytes - afterBytes) / record.beforeBytes * 10000) / 100 : 0
-    record.estimatedAfterTokens = Math.ceil(afterBytes / 4)
+    record.estimatedAfterTokens = record.tokenEstimation === "unavailable_for_images" ? null : Math.ceil(afterBytes / 4)
     record.totalMs += llm.ms
     return record
   } catch (error) {
@@ -366,6 +367,12 @@ export function runPipeline(body, ctx, options = {}, beforeBody = null) {
       if (engine.id === "ccr" && ctx.state && ctx.state.ccrRetrievalMode) {
         record.retrieval = ctx.state.ccrRetrievalMode
       }
+      if (engine.id === "omniglyph" && ctx.state.omniglyph) {
+        for (const key of ["estimatedTextTokens", "imageTokens", "estimatedSavedTokens"]) {
+          const value = ctx.state.omniglyph[key]
+          if (Number.isFinite(value) && value >= 0) record[key] = value
+        }
+      }
       if (changed) { record.afterBytes = byteLength(body); currentBytes = record.afterBytes } else { record.afterBytes = currentBytes }
       record.ms = Date.now() - t
       record.status = changed ? "hit" : "skipped"
@@ -395,13 +402,15 @@ export function runPipeline(body, ctx, options = {}, beforeBody = null) {
   }
   const preserved = guard.restore()
   const afterBytes = byteLength(body)
+  const hasGlyphImages = !preserved.rolledBack && records.some(s => s.id === "omniglyph" && s.status === "hit")
   return {
     version: TELEMETRY_VERSION, ts: new Date().toISOString(),
     model: String(ctx.model || body.model || "").slice(0, 160), agent: String(ctx.agent || "unknown").slice(0, 80),
     protocol: String(ctx.protocol || "unknown"), session: String(ctx.session || "").slice(0, 100),
     beforeBytes, afterBytes, savedBytes: Math.max(0, beforeBytes - afterBytes),
     savedPct: beforeBytes ? Math.round((beforeBytes - afterBytes) / beforeBytes * 10000) / 100 : 0,
-    estimatedBeforeTokens: Math.ceil(beforeBytes / 4), estimatedAfterTokens: Math.ceil(afterBytes / 4),
+    estimatedBeforeTokens: Math.ceil(beforeBytes / 4), estimatedAfterTokens: hasGlyphImages ? null : Math.ceil(afterBytes / 4),
+    ...(hasGlyphImages ? { tokenEstimation: "unavailable_for_images" } : {}),
     totalMs: Date.now() - started, budgetMs: budgetMs || 250, budgetExceeded: budgetHit,
     failOpen, roundTripsChecked, roundTripsPassed, preserved,
     strategies: records,

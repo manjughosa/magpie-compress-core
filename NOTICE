@@ -25,6 +25,16 @@ it reaches, and a hash of every ported copy are recorded in PROVENANCE.json.
     Apache-2.0, see LICENSES/Apache-2.0.txt. Structured CSV/TSV/YAML compaction
     ideas and value-level round-trip design reach engines/leanctx-structured.js.
 
+  OmniGlyph — https://github.com/diegosouzapw/OmniGlyph
+    MIT. Copyright (c) 2026 OmniRoute / diegosouzapw and claude-image-proxy
+    contributors. See LICENSES/OmniGlyph-MIT.txt. Context-as-image design and
+    ASCII glyph data inform engines/omniglyph.js and engines/omniglyph-font.js.
+
+  Spleen — https://github.com/fcambus/spleen
+    BSD-2-Clause. Copyright (c) 2018-2026 Frederic Cambus. The 95 printable
+    ASCII 5x8 glyphs in engines/omniglyph-font.js were extracted from
+    OmniGlyph's atlas. See LICENSES/Spleen-BSD-2-Clause.txt.
+
 These projects were reached through OmniRoute's copies of them. Where an
 upstream keeps its own copyright line or NOTICE file, that is the one in its own
 repository; nothing here strips or replaces it.

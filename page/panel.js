@@ -595,7 +595,17 @@
     no_eligible_json_array_or_not_smaller: "没有可压缩的 JSON，或压缩后不更小",
     budget_exceeded: "超出时间预算",
     failed_open: "出错后放行",
-    no_retrieve_tool: "调用方没声明 retrieve 工具（ccr 门控，不是故障）",
+    no_retrieve_tool: "未识别到取回契约，请检查 MCP 配置和工具声明",
+    image_protocol_unsupported: "当前协议不支持此图像策略",
+    image_model_unsupported: "当前模型不在图像策略支持范围",
+    image_transport_unsupported: "当前路由不满足原图传输条件",
+    image_transport_unconfirmed: "尚未确认路由原图直传",
+    image_cache_unconfirmed: "尚未确认文本未命中缓存",
+    no_eligible_image_text: "没有符合条件的历史 ASCII 文本",
+    image_limits_exceeded: "图像超过页数或尺寸上限",
+    image_not_cheaper: "图像 token 估算没有足够收益",
+    image_not_smaller: "编码后请求体没有变小",
+    image_encode_failed: "图像编码失败，原样放行",
     no_matching_tool_output_filter: "没有匹配上的工具输出",
     protocol_not_responses: "不是 responses 协议",
     no_eligible_response_item: "没有可压缩的响应项",
@@ -612,9 +622,9 @@
     var wrap = U.el("section", "diff-report")
     var head = U.el("div", "diff-report-head")
     var tokens =
-      report && report.estimatedBeforeTokens != null
+      report && report.estimatedBeforeTokens != null && report.estimatedAfterTokens != null
         ? pick("约 " + report.estimatedBeforeTokens.toLocaleString("zh-CN") + " → " + report.estimatedAfterTokens.toLocaleString("zh-CN") + " token", "~" + report.estimatedBeforeTokens.toLocaleString("en-US") + " → " + report.estimatedAfterTokens.toLocaleString("en-US") + " tokens")
-        : ""
+        : report && report.tokenEstimation === "unavailable_for_images" ? pick("图像 token 另计", "Image tokens estimated separately") : ""
     head.append(
       U.el("span", "", pick("策略贡献", "Strategy contributions")),
       U.el("span", "muted", tokens + (report && report.totalMs != null ? pick(" · 总耗时 " + report.totalMs + " ms", " · total " + report.totalMs + " ms") : "")),

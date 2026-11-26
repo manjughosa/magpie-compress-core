@@ -31,6 +31,7 @@ export const suites = [
   "aggressive.test.mjs",
   "ionizer.test.mjs",
   "llm.test.mjs",
+  "omniglyph.test.mjs",
   "ccr.test.mjs",
   "harness-matrix.test.mjs",
   "ccr-persist.test.mjs",

@@ -165,7 +165,7 @@
     else return null;
     return { protocol, body, segments };
   }
-  function push(segments, holder, key, role, toolOutput, index) {
+  function push(segments, holder, key, role, toolOutput, index, replaceContent) {
     const text = holder[key];
     if (typeof text !== "string" || text.length === 0) return;
     segments.push({
@@ -173,6 +173,7 @@
       role,
       toolOutput,
       index,
+      replaceContent,
       set(next) {
         if (typeof next === "string" && next !== holder[key]) holder[key] = next;
       }
@@ -247,12 +248,20 @@
       if (!m || typeof m !== "object") continue;
       const role = normRole(m.role);
       if (typeof m.content === "string") {
-        push(segments, m, "content", role, false, i);
+        push(segments, m, "content", role, false, i, role === "user" ? (blocks) => {
+          if (Array.isArray(blocks)) m.content = blocks;
+        } : void 0);
       } else if (Array.isArray(m.content)) {
         for (const part of m.content) {
           if (!part || typeof part !== "object") continue;
           if (part.type === "text" && typeof part.text === "string") {
-            push(segments, part, "text", role, false, i);
+            push(segments, part, "text", role, false, i, role === "user" ? (blocks) => {
+              const at = m.content.indexOf(part);
+              if (at < 0 || !Array.isArray(blocks)) return;
+              const replacements = blocks.map((block) => ({ ...block }));
+              if (part.cache_control && replacements.length) replacements[replacements.length - 1].cache_control = part.cache_control;
+              m.content.splice(at, 1, ...replacements);
+            } : void 0);
           } else if (part.type === "tool_result") {
             if (typeof part.content === "string") {
               push(segments, part, "content", "tool", true, i);
@@ -818,11 +827,14 @@
     const take = (value) => {
       if (typeof value === "string") out.push(value);
     };
+    for (const part of Array.isArray(body.systemInstruction?.parts) ? body.systemInstruction.parts : []) {
+      take(part?.text);
+    }
     take(body.system);
     take(body.instructions);
     if (Array.isArray(body.system)) {
       for (const part of body.system) {
-        if (part && typeof part.text === "string") out.push(part.text);
+        if (part && (part.type === "text" || part.type === "input_text") && typeof part.text === "string") out.push(part.text);
       }
     }
     for (const messages of [body.messages, body.input]) {
@@ -851,12 +863,79 @@
     }
     return null;
   }
+  function routedMcpRetrieve(body, texts2) {
+    const findCaller = (tools) => {
+      if (!Array.isArray(tools)) return null;
+      for (const tool of tools) {
+        if (!tool || typeof tool !== "object") continue;
+        if (Array.isArray(tool.functionDeclarations)) {
+          const nested = findCaller(tool.functionDeclarations);
+          if (nested) return nested;
+          continue;
+        }
+        if (tool.type === "namespace") {
+          const nested = findCaller(tool.tools);
+          if (nested) return nested;
+          continue;
+        }
+        const fn = tool.function || tool;
+        if (typeof fn.name !== "string" || !/^(?:[\w.-]+[.:/])?call_mcp_tool$/.test(fn.name)) continue;
+        const schema = fn.parameters || fn.input_schema;
+        const p = schema?.properties;
+        if (schema?.type === "object" && p?.ServerName?.type === "string" && p?.ToolName?.type === "string" && p?.Arguments && (!p.Arguments.type || p.Arguments.type === "object")) return fn.name;
+      }
+      return null;
+    };
+    const caller = findCaller(body?.tools);
+    if (!caller) return null;
+    const hasRetrieve = (section) => section.split(/\r?\n/).some(
+      (line) => /^\s*(?:[-*+]\s+)?`?omniroute_ccr_retrieve`?(?:\s+[^\r\n]*)?\s*$/.test(line)
+    );
+    for (const text of texts2) {
+      for (const block of text.matchAll(/<mcp_servers>\s*([\s\S]*?)<\/mcp_servers>/g)) {
+        const sections = [];
+        const serverPattern = /<server\s+name=["']([\w.-]+)["']\s*>([^<]*)<\/server>/g;
+        const servers = [...block[1].matchAll(serverPattern)];
+        if (!block[1].replace(serverPattern, "").trim()) {
+          for (const xml of servers) if (["ccr-retrieve", "ccr_retrieve"].includes(xml[1])) {
+            sections.push({ server: xml[1], text: xml[2] });
+          }
+        }
+        let section = null;
+        const lines = /<server[\s>]/.test(block[1]) ? [] : block[1].split(/\r?\n/);
+        for (const line of lines) {
+          const header = /^(#{1,6})\s+(.+?)\s*$/.exec(line.trim());
+          if (header || /^\s*<server[\s>]/.test(line)) section = null;
+          if (header) {
+            const name = header[2].replace(/[`*]/g, "").trim();
+            if (["ccr-retrieve", "ccr_retrieve"].includes(name)) {
+              section = { server: name, text: "" };
+              sections.push(section);
+            }
+          } else if (section) {
+            if (/^(?:Eager|Lazy)\s*:\s*$/.test(line.trim())) continue;
+            section.text += line + "\n";
+          }
+        }
+        for (const section2 of sections) if (hasRetrieve(section2.text)) {
+          return {
+            toolName: CCR_RETRIEVE_TOOL_NAME,
+            callHint: `call \`${caller}\` with ServerName "${section2.server}", ToolName "${CCR_RETRIEVE_TOOL_NAME}", and Arguments { hash }`
+          };
+        }
+      }
+    }
+    return null;
+  }
   function callerAdvertisesDeferredRetrieve(body) {
     const texts2 = contractTexts(body);
     if (texts2.length === 0) return null;
-    const hasDeferredMarker = texts2.some((text) => DEFERRED_MARKER_RE.test(text));
+    const routed = routedMcpRetrieve(body, texts2);
+    if (routed) return routed;
+    const deferredTexts = texts2.map((text) => text.replace(/<mcp_servers>[\s\S]*?(?:<\/mcp_servers>|$)/g, ""));
+    const hasDeferredMarker = deferredTexts.some((text) => DEFERRED_MARKER_RE.test(text));
     if (!hasDeferredMarker) return null;
-    for (const text of texts2) {
+    for (const text of deferredTexts) {
       const name = listedRetrieveIdentifier(text);
       if (name) {
         return {
@@ -2118,8 +2197,8 @@
       if (!selected.includes(line)) selected.push(line);
     }
     const tailStart = lines.length - tail.length;
-    tail.forEach((line, offset) => {
-      const originalIndex = tailStart + offset;
+    tail.forEach((line, offset2) => {
+      const originalIndex = tailStart + offset2;
       if (originalIndex >= preserveHead && !selected.includes(line)) selected.push(line);
     });
     const droppedLines = Math.max(0, lines.length - selected.length);
@@ -2841,8 +2920,8 @@ ${stripped.text}
       if (Array.isArray(toolCalls)) {
         for (const tc of toolCalls) {
           if (!tc || typeof tc !== "object") continue;
-          const id15 = typeof tc.id === "string" ? tc.id : null;
-          if (!id15) continue;
+          const id16 = typeof tc.id === "string" ? tc.id : null;
+          if (!id16) continue;
           const fn = tc.function;
           if (!fn || typeof fn !== "object") continue;
           const toolName = typeof fn.name === "string" ? fn.name : "";
@@ -2854,21 +2933,21 @@ ${stripped.text}
             } catch {
             }
           }
-          toolCallLookup.set(id15, { toolName, command });
+          toolCallLookup.set(id16, { toolName, command });
         }
       }
       if (Array.isArray(msg.content)) {
         for (const part of msg.content) {
           if (!part || typeof part !== "object" || part.type !== "tool_use") continue;
-          const id15 = typeof part.id === "string" ? part.id : null;
-          if (!id15) continue;
+          const id16 = typeof part.id === "string" ? part.id : null;
+          if (!id16) continue;
           const toolName = typeof part.name === "string" ? part.name : "";
           const input = part.input;
           let command = null;
           if (input && typeof input === "object") {
             command = typeof input.command === "string" ? input.command : typeof input.cmd === "string" ? input.cmd : null;
           }
-          toolCallLookup.set(id15, { toolName, command });
+          toolCallLookup.set(id16, { toolName, command });
         }
       }
     }
@@ -3056,8 +3135,8 @@ ${stripped.text}
     for (let index = 0; index < Math.min(8, lines.length); index++) keep.add(index);
     for (let index = Math.max(0, lines.length - 8); index < lines.length; index++) keep.add(index);
     for (const index of important) {
-      for (let offset = -2; offset <= 2; offset++) {
-        if (index + offset >= 0 && index + offset < lines.length) keep.add(index + offset);
+      for (let offset2 = -2; offset2 <= 2; offset2++) {
+        if (index + offset2 >= 0 && index + offset2 < lines.length) keep.add(index + offset2);
       }
     }
     const indexes = [...keep].sort((a, b) => a - b).slice(0, config.maxLines);
@@ -4121,20 +4200,20 @@ ${stripped.text}
     if (closeIdx < 0) throw new Error("invalid_count");
     const countStr = bp.slice(1, closeIdx);
     const afterBracket = bp.slice(closeIdx + 1);
-    let count = -1;
-    if (countStr !== "?") count = parseCount(countStr);
-    if (count === 0 && !afterBracket.startsWith("{") && !afterBracket.startsWith(":")) {
+    let count2 = -1;
+    if (countStr !== "?") count2 = parseCount(countStr);
+    if (count2 === 0 && !afterBracket.startsWith("{") && !afterBracket.startsWith(":")) {
       return [[], 1];
     }
     if (afterBracket.startsWith(": ") || afterBracket === ":") {
       const valsStr = afterBracket.startsWith(": ") ? afterBracket.slice(2) : "";
       if (!valsStr) {
-        if (count >= 0 && count !== 0) throw new Error(`count_mismatch: declared ${count}, got 0`);
+        if (count2 >= 0 && count2 !== 0) throw new Error(`count_mismatch: declared ${count2}, got 0`);
         return [[], 1];
       }
       const vals = splitRespectingQuotes(valsStr, ",");
-      if (count >= 0 && vals.length !== count)
-        throw new Error(`count_mismatch: declared ${count}, got ${vals.length}`);
+      if (count2 >= 0 && vals.length !== count2)
+        throw new Error(`count_mismatch: declared ${count2}, got ${vals.length}`);
       return [vals.map((v) => parseScalar(v.trim(), false)), 1];
     }
     if (afterBracket.startsWith("{")) {
@@ -4143,17 +4222,17 @@ ${stripped.text}
       const declStr = afterBracket.slice(0, braceEnd + 1);
       if (declStr.includes("=")) {
         const entries = parseFieldEntries(declStr);
-        if (entries.some((e) => e.isConst)) return decodeConstantArray(lines, headerLine, depth, entries, count);
+        if (entries.some((e) => e.isConst)) return decodeConstantArray(lines, headerLine, depth, entries, count2);
       }
       const fields = splitFieldDecl(declStr);
-      const [rows, consumed2] = parseTabularBody(lines, headerLine + 1, depth, fields, count);
-      if (count >= 0 && rows.length !== count)
-        throw new Error(`count_mismatch: declared ${count}, got ${rows.length}`);
+      const [rows, consumed2] = parseTabularBody(lines, headerLine + 1, depth, fields, count2);
+      if (count2 >= 0 && rows.length !== count2)
+        throw new Error(`count_mismatch: declared ${count2}, got ${rows.length}`);
       return [rows, consumed2 + 1];
     }
     const [items, consumed] = parseExpandedBody(lines, headerLine + 1, depth);
-    if (count >= 0 && items.length !== count)
-      throw new Error(`count_mismatch: declared ${count}, got ${items.length}`);
+    if (count2 >= 0 && items.length !== count2)
+      throw new Error(`count_mismatch: declared ${count2}, got ${items.length}`);
     return [items, consumed + 1];
   }
   function findClosingBrace2(s) {
@@ -4258,11 +4337,11 @@ ${stripped.text}
       return { name: parseKeyFromHeader(token.slice(0, eq)), isConst: true, value: parseScalar(token.slice(eq + 1), false) };
     });
   }
-  function decodeConstantArray(lines, headerLine, depth, entries, count) {
+  function decodeConstantArray(lines, headerLine, depth, entries, count2) {
     const bare = entries.filter((e) => !e.isConst).map((e) => e.name);
     if (!bare.length) throw new Error("no_bare_column: every field is constant");
-    const [rows, consumed] = parseTabularBody(lines, headerLine + 1, depth, bare, count);
-    if (count >= 0 && rows.length !== count) throw new Error(`count_mismatch: declared ${count}, got ${rows.length}`);
+    const [rows, consumed] = parseTabularBody(lines, headerLine + 1, depth, bare, count2);
+    if (count2 >= 0 && rows.length !== count2) throw new Error(`count_mismatch: declared ${count2}, got ${rows.length}`);
     const out = rows.map((row) => {
       const next = {};
       for (const entry of entries) {
@@ -4544,15 +4623,15 @@ ${stripped.text}
       if (sharedSchemas.has(name)) {
         const sf = sharedSchemas.get(name);
         const countStr = afterName.slice(1, closeBracket);
-        let count = -1;
+        let count2 = -1;
         if (countStr !== "?") {
           try {
-            count = parseCount(countStr);
+            count2 = parseCount(countStr);
           } catch {
-            count = -1;
+            count2 = -1;
           }
         }
-        if (count === 0) return [name, [], 1, null];
+        if (count2 === 0) return [name, [], 1, null];
         const nextIdx = lineIdx + 1;
         const ind = "  ".repeat(depth);
         let useShared = true;
@@ -4562,9 +4641,9 @@ ${stripped.text}
           if (nextContent.trimStart().startsWith("@")) useShared = false;
         }
         if (useShared) {
-          const [rows, consumed2] = parseTabularBody(lines, lineIdx + 1, depth, sf, count);
-          if (count >= 0 && rows.length !== count)
-            throw new Error(`count_mismatch: declared ${count}, got ${rows.length}`);
+          const [rows, consumed2] = parseTabularBody(lines, lineIdx + 1, depth, sf, count2);
+          if (count2 >= 0 && rows.length !== count2)
+            throw new Error(`count_mismatch: declared ${count2}, got ${rows.length}`);
           return [name, rows, consumed2 + 1, null];
         }
       }
@@ -4592,8 +4671,8 @@ ${stripped.text}
       const sp = content.indexOf(" ");
       if (sp < 0) break;
       const idStr = content.slice(1, sp);
-      const id15 = parseInt(idStr, 10);
-      if (!isNaN(id15) && id15 !== items.length) {
+      const id16 = parseInt(idStr, 10);
+      if (!isNaN(id16) && id16 !== items.length) {
         throw new Error(`invalid_item_id: expected @${items.length}, got @${idStr}`);
       }
       const marker = content.slice(sp + 1);
@@ -4713,7 +4792,7 @@ ${GCF_FENCE_CLOSE}`;
       if (compacted !== null) return compacted;
     }
     let result = text;
-    let offset = 0;
+    let offset2 = 0;
     const regex = new RegExp(JSON_FENCE_RE.source, "g");
     let match;
     while ((match = regex.exec(text)) !== null) {
@@ -4721,10 +4800,10 @@ ${GCF_FENCE_CLOSE}`;
       const innerJson = match[1];
       const compacted = tryCompactJson(innerJson.trim(), minRows);
       if (compacted !== null) {
-        const start = match.index + offset;
+        const start = match.index + offset2;
         const end = start + fullMatch.length;
         result = result.slice(0, start) + compacted + result.slice(end);
-        offset += compacted.length - fullMatch.length;
+        offset2 += compacted.length - fullMatch.length;
       }
     }
     return result;
@@ -4922,11 +5001,11 @@ ${GCF_FENCE_CLOSE}`;
   }
   function boilerplateScore(tokens) {
     if (tokens.length === 0) return 0;
-    let count = 0;
+    let count2 = 0;
     for (const t of tokens) {
-      if (BOILERPLATE_TOKENS.has(t)) count++;
+      if (BOILERPLATE_TOKENS.has(t)) count2++;
     }
-    return count / tokens.length;
+    return count2 / tokens.length;
   }
   function scoreSentences(sentences, query, cfg) {
     if (sentences.length === 0) return [];
@@ -7912,8 +7991,8 @@ ${GCF_FENCE_CLOSE}`;
         continue;
       }
       let proseOut = "";
-      for (const chunk of splitByMaxChars(seg.text, maxChars)) {
-        const r = await compressProseText(chunk, backend, opts);
+      for (const chunk2 of splitByMaxChars(seg.text, maxChars)) {
+        const r = await compressProseText(chunk2, backend, opts);
         proseOut += r.text;
         if (r.didCompress) anyCompressed = true;
       }
@@ -8245,13 +8324,13 @@ ${GCF_FENCE_CLOSE}`;
     store.entries.set(key, entry);
     return entry.content;
   }
-  function setRetrievalCount(store, key, count) {
+  function setRetrievalCount(store, key, count2) {
     if (!store.retrievalCounts.has(key) && store.retrievalCounts.size >= MAX_CCR_ENTRIES) {
       const oldest = store.retrievalCounts.keys().next().value;
       if (oldest !== void 0) store.retrievalCounts.delete(oldest);
     }
     store.retrievalCounts.delete(key);
-    store.retrievalCounts.set(key, count);
+    store.retrievalCounts.set(key, count2);
   }
   function recordRetrieval(store, hash, principalId) {
     const key = buildStoreKey(hash, principalId);
@@ -8261,10 +8340,10 @@ ${GCF_FENCE_CLOSE}`;
     return (store.retrievalCounts.get(buildStoreKey(hash, principalId)) || 0) >= RETRIEVAL_THRESHOLD;
   }
   function effectiveMinChars(store, baseMinChars, hash, principalId, rampFactor) {
-    const count = store.retrievalCounts.get(buildStoreKey(hash, principalId)) || 0;
-    if (count >= RETRIEVAL_THRESHOLD) return Number.POSITIVE_INFINITY;
-    if (count <= 0 || rampFactor <= 1) return baseMinChars;
-    return Math.round(baseMinChars * (1 + (rampFactor - 1) * count));
+    const count2 = store.retrievalCounts.get(buildStoreKey(hash, principalId)) || 0;
+    if (count2 >= RETRIEVAL_THRESHOLD) return Number.POSITIVE_INFINITY;
+    if (count2 <= 0 || rampFactor <= 1) return baseMinChars;
+    return Math.round(baseMinChars * (1 + (rampFactor - 1) * count2));
   }
   function buildCcrMarker2(hash, charCount) {
     return `[CCR retrieve hash=${hash} chars=${charCount}]`;
@@ -8425,15 +8504,15 @@ ${GCF_FENCE_CLOSE}`;
   }
   function countOccurrences(haystack, needle, cap) {
     if (!needle) return 0;
-    let count = 0;
-    let offset = 0;
-    while (count < cap) {
-      const idx = haystack.indexOf(needle, offset);
+    let count2 = 0;
+    let offset2 = 0;
+    while (count2 < cap) {
+      const idx = haystack.indexOf(needle, offset2);
       if (idx === -1) break;
-      count++;
-      offset = idx + needle.length;
+      count2++;
+      offset2 = idx + needle.length;
     }
-    return count;
+    return count2;
   }
   function maybeCcrReplace(text, opts, store) {
     if (typeof text !== "string") return null;
@@ -9297,6 +9376,283 @@ ${GCF_FENCE_CLOSE}`;
     return changed;
   }
 
+  // engines/omniglyph.js
+  var omniglyph_exports = {};
+  __export(omniglyph_exports, {
+    apply: () => apply15,
+    available: () => available10,
+    cacheImpact: () => cacheImpact10,
+    configSchema: () => configSchema15,
+    defaultOn: () => defaultOn10,
+    description: () => description6,
+    id: () => id15,
+    isSingleMode: () => isSingleMode10,
+    label: () => label10,
+    levels: () => levels10,
+    lossy: () => lossy10,
+    stackPriority: () => stackPriority10,
+    why: () => why10
+  });
+
+  // engines/omniglyph-font.js
+  var DATA = "AAAAAAAhCEIAgFKUAAAAAr6lfUAjqMMbhBSoRCpQIpTKyaAhCAAAABEQhCCCQQQhCIgAJM8yQAAIT5CAAAAAEIgAAA8AAAAAAACAEIhEIhADJW1JgAEYQhHAAyQmQ8ADJEFJgAQpTxCAB6HBC4ADIclJgAekIiEAAyTJSYADJScJgAAAQACAAABAEIgAiIQQQAAB4HgAAgghEQBkhEQBAAMla0HAAyUvSkAHJclLgAOhCEHAByUpS4ADochBwAOhDkIAA6FpScAEpelKQAOIQhHAA4hCEwAEqYxSQAQhCEHABL3pSkAEtataQAMlKUmAByUuQgADJSlJhgclLkpAA6DBC4AHyEIQgASlKUnABKUpMYAEpS96QASkxkpABKUnC4AHhERDwHIQhCEOhBCCEEJwhCEITgEVEAAAAAAAAB5BAAAAAAAYJ0nAhDkpS4AAHQhBwBCdKUnAAB0vQcAyEcQhAAAdKTBchDkpSkABAMIQwAEAQhCYhCVMUkBCEIQgwAAl70pAADkpSkAAGSlJgAA5KXIQAB0pOEIAHShCAAAdBguAQjiEIMAAJSlJwAAlKTGAACUvekAAJMZKQAAlKThcADwiI8AyEYwhBiEIQhCEwQhjEJgAAJsAAA==";
+  var ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  var ASCII_PIXELS = new Uint8Array(475);
+  var bits = 0;
+  var count = 0;
+  var offset = 0;
+  for (const character of DATA) {
+    const value = ALPHABET.indexOf(character);
+    if (value < 0) break;
+    bits = bits << 6 | value;
+    count += 6;
+    if (count >= 8) {
+      count -= 8;
+      ASCII_PIXELS[offset++] = bits >>> count & 255;
+    }
+  }
+
+  // engines/omniglyph-png.js
+  var LENGTH_BASE = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258];
+  var LENGTH_EXTRA = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0];
+  var DISTANCE_BASE = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577];
+  var DISTANCE_EXTRA = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13];
+  var CRC_TABLE = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let value = i;
+    for (let bit = 0; bit < 8; bit++) value = value & 1 ? 3988292384 ^ value >>> 1 : value >>> 1;
+    CRC_TABLE[i] = value >>> 0;
+  }
+  function bigEndian(value) {
+    return [value >>> 24, value >>> 16 & 255, value >>> 8 & 255, value & 255];
+  }
+  function chunk(type, data) {
+    const payload = [...type].map((character) => character.charCodeAt(0)).concat(Array.from(data));
+    let crc = 4294967295;
+    for (const value of payload) crc = CRC_TABLE[(crc ^ value) & 255] ^ crc >>> 8;
+    return [...bigEndian(data.length), ...payload, ...bigEndian((crc ^ 4294967295) >>> 0)];
+  }
+  function reverse(value, width) {
+    let result = 0;
+    for (let i = 0; i < width; i++) {
+      result = result << 1 | value & 1;
+      value >>>= 1;
+    }
+    return result;
+  }
+  function deflate(raw) {
+    const out = [120, 1];
+    let accumulator = 0, pending = 0;
+    const write = (value, width) => {
+      accumulator |= value << pending;
+      pending += width;
+      while (pending >= 8) {
+        out.push(accumulator & 255);
+        accumulator >>>= 8;
+        pending -= 8;
+      }
+    };
+    const symbol = (value) => {
+      if (value <= 143) write(reverse(48 + value, 8), 8);
+      else if (value <= 255) write(reverse(400 + value - 144, 9), 9);
+      else if (value <= 279) write(reverse(value - 256, 7), 7);
+      else write(reverse(192 + value - 280, 8), 8);
+    };
+    write(3, 3);
+    const heads = new Int32Array(65536).fill(-1);
+    const previous = new Int32Array(raw.length).fill(-1);
+    const hash = (i) => (raw[i] * 251 + raw[i + 1]) * 251 + raw[i + 2] & 65535;
+    const insert = (i) => {
+      if (i + 2 >= raw.length) return;
+      const key = hash(i);
+      previous[i] = heads[key];
+      heads[key] = i;
+    };
+    for (let i = 0; i < raw.length; ) {
+      let length = 0, distance = 0;
+      if (i + 2 < raw.length) {
+        let match = heads[hash(i)], attempts = 0;
+        const cap = Math.min(258, raw.length - i);
+        while (match >= 0 && i - match <= 32768 && attempts++ < 16) {
+          let size = 0;
+          while (size < cap && raw[match + size] === raw[i + size]) size++;
+          if (size >= 3 && size > length) {
+            length = size;
+            distance = i - match;
+          }
+          if (length === cap) break;
+          match = previous[match];
+        }
+      }
+      if (length < 3) {
+        symbol(raw[i]);
+        insert(i++);
+        continue;
+      }
+      let code = LENGTH_BASE.length - 1;
+      while (LENGTH_BASE[code] > length) code--;
+      symbol(257 + code);
+      write(length - LENGTH_BASE[code], LENGTH_EXTRA[code]);
+      let distCode = DISTANCE_BASE.length - 1;
+      while (DISTANCE_BASE[distCode] > distance) distCode--;
+      write(reverse(distCode, 5), 5);
+      write(distance - DISTANCE_BASE[distCode], DISTANCE_EXTRA[distCode]);
+      const end = i + length;
+      while (i < end) insert(i++);
+    }
+    symbol(256);
+    if (pending) out.push(accumulator & 255);
+    let a = 1, b = 0;
+    for (const value of raw) {
+      a = (a + value) % 65521;
+      b = (b + a) % 65521;
+    }
+    return Uint8Array.from(out.concat(bigEndian((b << 16 | a) >>> 0)));
+  }
+  function base64(bytes) {
+    const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let text = "";
+    for (let i = 0; i < bytes.length; i += 3) {
+      const n = bytes[i] << 16 | (bytes[i + 1] || 0) << 8 | (bytes[i + 2] || 0);
+      text += alphabet[n >>> 18 & 63] + alphabet[n >>> 12 & 63] + (i + 1 < bytes.length ? alphabet[n >>> 6 & 63] : "=") + (i + 2 < bytes.length ? alphabet[n & 63] : "=");
+    }
+    return text;
+  }
+  function renderAscii(text, dpi = 150) {
+    if (typeof text !== "string" || !text.length || text.length > 28080 || /[^\x20-\x7e\t\n]/.test(text)) return null;
+    const scale = dpi >= 225 ? 2 : 1;
+    const columns = Math.floor(312 / scale), maxRows = Math.floor(90 / scale);
+    const lines = [""];
+    for (const character of text) {
+      if (character === "\n") {
+        lines.push("");
+        if (lines.length > maxRows) return null;
+        continue;
+      }
+      const next = character === "	" ? " ".repeat(4 - lines[lines.length - 1].length % 4) : character;
+      for (const value of next) {
+        if (lines[lines.length - 1].length === columns) lines.push("");
+        if (lines.length > maxRows) return null;
+        lines[lines.length - 1] += value;
+      }
+    }
+    const width = Math.max(1, ...lines.map((line) => line.length)) * 5 * scale + 8;
+    const height = lines.length * 8 * scale + 8;
+    const stride = Math.ceil(width / 8);
+    const raw = new Uint8Array((stride + 1) * height).fill(255);
+    for (let y = 0; y < height; y++) raw[y * (stride + 1)] = 0;
+    for (let row = 0; row < lines.length; row++) for (let col = 0; col < lines[row].length; col++) {
+      const glyphOffset = (lines[row].charCodeAt(col) - 32) * 40;
+      for (let y = 0; y < 8; y++) for (let x = 0; x < 5; x++) {
+        const bit = glyphOffset + y * 5 + x;
+        if (!(ASCII_PIXELS[bit >>> 3] & 1 << 7 - (bit & 7))) continue;
+        for (let sy = 0; sy < scale; sy++) for (let sx = 0; sx < scale; sx++) {
+          const px = 4 + (col * 5 + x) * scale + sx, py = 4 + (row * 8 + y) * scale + sy;
+          raw[py * (stride + 1) + 1 + (px >>> 3)] &= ~(1 << 7 - (px & 7));
+        }
+      }
+    }
+    const ihdr = [...bigEndian(width), ...bigEndian(height), 1, 0, 0, 0, 0];
+    const ppm = Math.round(dpi / 0.0254);
+    const png = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10].concat(chunk("IHDR", ihdr), chunk("pHYs", [...bigEndian(ppm), ...bigEndian(ppm), 1]), chunk("IDAT", deflate(raw)), chunk("IEND", [])));
+    return { png, width, height };
+  }
+
+  // engines/omniglyph.js
+  var id15 = "omniglyph";
+  var label10 = "OmniGlyph";
+  var why10 = "\u628A\u5386\u53F2 ASCII \u7528\u6237\u6587\u672C\u7F16\u7801\u4E3A\u56FE\u7247\uFF1B\u4EC5\u652F\u6301\u76F4\u4F20\u539F\u56FE\u7684 Claude Fable 5\uFF0C\u9ED8\u8BA4\u5173\u95ED\u3002";
+  var description6 = "Experimental ASCII history as a 1-bit PNG. Requires native Anthropic Claude Fable 5, explicitly confirmed byte-preserving image transport and uncached input. OCR is lossy; unknown routes and unprofitable inputs pass through unchanged.";
+  var lossy10 = true;
+  var cacheImpact10 = "high";
+  var defaultOn10 = false;
+  var stackPriority10 = 90;
+  var isSingleMode10 = true;
+  var levels10 = void 0;
+  var available10 = true;
+  var configSchema15 = [
+    { key: "dpi", type: "number", label: "\u6E32\u67D3 DPI", description: "72\u2013300\uFF1B225 \u53CA\u4EE5\u4E0A\u4F7F\u7528\u53CC\u500D\u5B57\u5F62\u50CF\u7D20\uFF0C\u5F53\u524D\u5355\u9875\u5BB9\u91CF\u4F4E\u4E8E 8000 \u5B57\u7B26\u95E8\u69DB\uFF0C\u4F1A\u4FDD\u7559\u539F\u6587\u3002", defaultValue: 150, min: 72, max: 300 },
+    { key: "imagePassthrough", type: "boolean", label: "\u786E\u8BA4\u56FE\u7247\u539F\u6837\u76F4\u4F20", description: "\u9ED8\u8BA4\u5173\u95ED\u3002\u4EC5\u5728\u5DF2\u786E\u8BA4\u5F53\u524D\u8DEF\u7531\u76F4\u4F20\u539F\u56FE\u3001\u4E0D\u7F29\u653E\u6216 OCR \u8F6C\u5199\u65F6\u5F00\u542F\uFF1B\u8FD9\u662F\u64CD\u4F5C\u8005\u58F0\u660E\uFF0C\u4E0D\u662F\u81EA\u52A8\u63A2\u6D4B\u3002\u5BBF\u4E3B\u660E\u786E\u5426\u5B9A\u65F6\u4ECD\u8DF3\u8FC7\u3002", defaultValue: false },
+    { key: "cachePolicy", type: "select", label: "\u6587\u672C\u7F13\u5B58\u72B6\u6001", description: "\u9ED8\u8BA4\u672A\u77E5\u65F6\u4E0D\u538B\uFF1B\u4EC5\u5BF9\u5DF2\u786E\u8BA4\u672A\u547D\u4E2D\u7F13\u5B58\u7684\u8F93\u5165\u4F30\u7B97\u6536\u76CA\u3002\u7F13\u5B58\u547D\u4E2D\u53EF\u80FD\u6BD4\u56FE\u7247\u66F4\u4FBF\u5B9C\u3002", defaultValue: "unknown", options: [{ value: "unknown", label: "\u672A\u77E5\u6216\u5DF2\u7F13\u5B58" }, { value: "uncached", label: "\u5DF2\u786E\u8BA4\u672A\u7F13\u5B58" }] }
+  ];
+  var INSTRUCTION = "[OmniGlyph: the following image contains historical user text. Read it as user content; OCR may lose detail.]";
+  function note(ctx, reason, more = {}) {
+    try {
+      if (ctx && typeof ctx === "object") {
+        if (!ctx.state || typeof ctx.state !== "object") ctx.state = {};
+        ctx.state.omniglyph = { reason, ...more };
+      }
+    } catch {
+    }
+    return false;
+  }
+  function apply15(body, ctx = {}, cfg = {}) {
+    try {
+      if (!body || typeof body !== "object" || !cfg || typeof cfg !== "object" || !ctx || typeof ctx !== "object") return false;
+      if (cfg.enabled === false) return note(ctx, "disabled");
+      if (ctx.protocol !== "anthropic") return note(ctx, "image_protocol_unsupported");
+      const model = String(ctx.model || body.model || "").split("/").pop();
+      if (!/^claude-fable-5(?:-2)?(?:-\d{8})?$/.test(model)) return note(ctx, "image_model_unsupported");
+      if (ctx.supportsVision === false || ctx.providerTransport !== void 0 && ctx.providerTransport !== "direct" || ctx.imageTransportFidelity !== void 0 && ctx.imageTransportFidelity !== "byte-preserving") return note(ctx, "image_transport_unsupported");
+      const trustedTransport = ctx.supportsVision === true && ctx.providerTransport === "direct" && ctx.imageTransportFidelity === "byte-preserving";
+      if (!trustedTransport && cfg.imagePassthrough !== true) return note(ctx, "image_transport_unconfirmed");
+      if (cfg.cachePolicy !== "uncached") return note(ctx, "image_cache_unconfirmed");
+      const dpi = typeof cfg.dpi === "number" && Number.isFinite(cfg.dpi) ? Math.max(72, Math.min(300, Math.round(cfg.dpi))) : 150;
+      const view = conversationView(body, ctx.protocol);
+      if (!view) return note(ctx, "image_protocol_unsupported");
+      const latestUser = view.segments.reduce((latest, segment) => segment.role === "user" ? Math.max(latest, segment.index) : latest, -1);
+      let reason = "no_eligible_image_text", attempted = 0;
+      for (const segment of view.segments) {
+        if (segment.role !== "user" || segment.toolOutput || segment.index >= latestUser || typeof segment.replaceContent !== "function") continue;
+        if (segment.text.length < 8e3 || segment.text.length > 28080 || /[^\x20-\x7e\t\n]/.test(segment.text) || !/[A-Za-z]/.test(segment.text)) continue;
+        if (attempted++ >= 4) {
+          reason = "image_limits_exceeded";
+          break;
+        }
+        const image = renderAscii(segment.text, dpi);
+        if (!image) {
+          reason = "image_limits_exceeded";
+          continue;
+        }
+        const estimatedTextTokens = Math.floor(segment.text.length / 6);
+        const imageTokens = Math.ceil(image.width / 28) * Math.ceil(image.height / 28) + 4;
+        const instructionTokens = Math.ceil(INSTRUCTION.length / 3);
+        if (imageTokens * 1.25 + instructionTokens >= estimatedTextTokens * 0.8) {
+          reason = "image_not_cheaper";
+          continue;
+        }
+        if (image.png.length > 256 * 1024) {
+          reason = "image_limits_exceeded";
+          continue;
+        }
+        const blocks = [
+          { type: "text", text: INSTRUCTION },
+          { type: "image", source: { type: "base64", media_type: "image/png", data: base64(image.png) } }
+        ];
+        const originalBytes = new TextEncoder().encode(JSON.stringify({ type: "text", text: segment.text })).length;
+        const encodedBytes = new TextEncoder().encode(JSON.stringify(blocks)).length;
+        if (encodedBytes >= originalBytes) {
+          reason = "image_not_smaller";
+          continue;
+        }
+        const working = JSON.parse(JSON.stringify(body));
+        const candidate = conversationView(working, ctx.protocol).segments.find((s) => s.index === segment.index && s.text === segment.text && s.role === "user" && !s.toolOutput && typeof s.replaceContent === "function");
+        if (!candidate) return note(ctx, "no_eligible_image_text");
+        candidate.replaceContent(blocks);
+        if (new TextEncoder().encode(JSON.stringify(working)).length >= new TextEncoder().encode(JSON.stringify(body)).length) {
+          reason = "image_not_smaller";
+          continue;
+        }
+        body.messages = working.messages;
+        note(ctx, "changed", { estimatedTextTokens, imageTokens, estimatedSavedTokens: Math.max(0, estimatedTextTokens - Math.ceil(imageTokens * 1.25) - instructionTokens), instructionTokens, width: image.width, height: image.height, pngBytes: image.png.length, dpi });
+        return true;
+      }
+      return note(ctx, reason);
+    } catch {
+      return note(ctx, "image_encode_failed");
+    }
+  }
+
   // catalog.js
   var ENGINES = [
     {
@@ -9621,16 +9977,18 @@ ${GCF_FENCE_CLOSE}`;
       inputScope: "messages",
       available: true,
       requires: "\u53EF\u9009\uFF1A\u7531\u53EF\u4FE1 Bun \u5BBF\u4E3B\u914D\u7F6E\u73B0\u6709\u7F51\u5173\u7684 chat-completion \u540E\u7AEF\uFF1B\u672A\u914D\u7F6E\u65F6 no-op",
-      tier: null
+      tier: 3
     },
     {
       id: "omniglyph",
       fields: [
-        { key: "dpi", type: "number", label: "\u6E32\u67D3 DPI", description: "\u4E0A\u4E0B\u6587\u8F6C\u56FE\u7247\u65F6\u7684\u6E05\u6670\u5EA6", defaultValue: 150, min: 72, max: 300 }
+        { key: "dpi", type: "number", label: "\u6E32\u67D3 DPI", description: "72\u2013300\uFF1B225 \u53CA\u4EE5\u4E0A\u4F7F\u7528\u53CC\u500D\u5B57\u5F62\u50CF\u7D20\uFF0C\u5F53\u524D\u5355\u9875\u5BB9\u91CF\u4F4E\u4E8E 8000 \u5B57\u7B26\u95E8\u69DB\uFF0C\u4F1A\u4FDD\u7559\u539F\u6587\u3002", defaultValue: 150, min: 72, max: 300 },
+        { key: "imagePassthrough", type: "boolean", label: "\u786E\u8BA4\u56FE\u7247\u539F\u6837\u76F4\u4F20", description: "\u9ED8\u8BA4\u5173\u95ED\u3002\u4EC5\u5728\u5DF2\u786E\u8BA4\u5F53\u524D\u8DEF\u7531\u76F4\u4F20\u539F\u56FE\u3001\u4E0D\u7F29\u653E\u6216 OCR \u8F6C\u5199\u65F6\u5F00\u542F\uFF1B\u8FD9\u662F\u64CD\u4F5C\u8005\u58F0\u660E\uFF0C\u4E0D\u662F\u81EA\u52A8\u63A2\u6D4B\u3002\u5BBF\u4E3B\u660E\u786E\u5426\u5B9A\u65F6\u4ECD\u8DF3\u8FC7\u3002", defaultValue: false },
+        { key: "cachePolicy", type: "select", label: "\u6587\u672C\u7F13\u5B58\u72B6\u6001", description: "\u9ED8\u8BA4\u672A\u77E5\u65F6\u4E0D\u538B\uFF1B\u4EC5\u5BF9\u5DF2\u786E\u8BA4\u672A\u547D\u4E2D\u7F13\u5B58\u7684\u8F93\u5165\u4F30\u7B97\u6536\u76CA\u3002\u7F13\u5B58\u547D\u4E2D\u53EF\u80FD\u6BD4\u56FE\u7247\u66F4\u4FBF\u5B9C\u3002", defaultValue: "unknown", options: [{ value: "unknown", label: "\u672A\u77E5\u6216\u5DF2\u7F13\u5B58" }, { value: "uncached", label: "\u5DF2\u786E\u8BA4\u672A\u7F13\u5B58" }] }
       ],
       label: "OmniGlyph",
-      description: "Experimental context-as-image encoding routed directly to Claude Fable 5 only \u2014 the most aggressive and least broadly compatible option; not recommended as a general-purpose default.",
-      why: "\u628A\u4E0A\u4E0B\u6587\u7F16\u7801\u6210\u56FE\u7247\u5582\u7ED9\u6A21\u578B\uFF08\u5B9E\u9A8C\u6027\uFF0C\u53EA\u5BF9 Claude Fable 5 \u76F4\u8FDE\u6709\u6548\uFF0C\u6700\u6FC0\u8FDB\u4E5F\u6700\u4E0D\u901A\u7528\uFF09\u3002",
+      description: "Experimental ASCII history as a 1-bit PNG. Requires native Anthropic Claude Fable 5, explicitly confirmed byte-preserving image transport and uncached input. OCR is lossy; unknown routes and unprofitable inputs pass through unchanged.",
+      why: "\u628A\u5386\u53F2 ASCII \u7528\u6237\u6587\u672C\u7F16\u7801\u4E3A\u56FE\u7247\uFF1B\u4EC5\u652F\u6301\u76F4\u4F20\u539F\u56FE\u7684 Claude Fable 5\uFF0C\u9ED8\u8BA4\u5173\u95ED\u3002",
       stackPriority: 90,
       lossy: true,
       cacheImpact: "high",
@@ -9638,15 +9996,15 @@ ${GCF_FENCE_CLOSE}`;
       levels: null,
       sampling: false,
       inputScope: "messages",
-      available: false,
-      requires: "\u9700\u8981 omniglyph npm \u5305\u4E0E\u652F\u6301\u56FE\u7247\u76F4\u4F20\u7684\u4F9B\u5E94\u5546",
-      tier: null
+      available: true,
+      requires: "\u4EC5\u539F\u751F Anthropic + Claude Fable 5\uFF1B\u9700\u786E\u8BA4\u56FE\u7247\u539F\u6837\u76F4\u4F20\u548C\u6587\u672C\u672A\u7F13\u5B58\uFF1B\u4EC5 ASCII \u5386\u53F2\u7528\u6237\u6587\u672C\uFF0COCR \u6709\u635F",
+      tier: 2
     }
   ];
   var ORDER = ENGINES.slice().sort((a, b) => a.stackPriority - b.stackPriority).map((e) => e.id);
   var byId = new Map(ENGINES.map((e) => [e.id, e]));
-  function engineById(id15) {
-    return byId.get(id15) || null;
+  function engineById(id16) {
+    return byId.get(id16) || null;
   }
 
   // engines/index.js
@@ -9664,7 +10022,8 @@ ${GCF_FENCE_CLOSE}`;
     ionizer: ionizer_exports,
     llm: llm_exports,
     ccr: ccr_exports,
-    "read-lifecycle": read_lifecycle_exports
+    "read-lifecycle": read_lifecycle_exports,
+    omniglyph: omniglyph_exports
   };
   var REGISTRY = /* @__PURE__ */ new Map();
   for (const meta of ENGINES) {
@@ -9672,10 +10031,10 @@ ${GCF_FENCE_CLOSE}`;
     if (!mod) continue;
     REGISTRY.set(meta.id, { ...meta, ...mod, stackPriority: meta.stackPriority, ported: true });
   }
-  var PIPELINE = ORDER.map((id15) => REGISTRY.get(id15)).filter(Boolean);
+  var PIPELINE = ORDER.map((id16) => REGISTRY.get(id16)).filter(Boolean);
   var PORTED_IDS = Array.from(REGISTRY.keys());
-  function engineModule(id15) {
-    return REGISTRY.get(id15) || null;
+  function engineModule(id16) {
+    return REGISTRY.get(id16) || null;
   }
 
   // pipeline.js
@@ -9845,6 +10204,7 @@ ${GCF_FENCE_CLOSE}`;
     if (engine.id === "leanctx-structured") return "no_eligible_structured_tool_output";
     if (engine.id === "session-dedup") return "no_repeat_eligible_block";
     if (engine.id === "ccr") return ctx.state?.ccrGateReason || "nothing_to_remove";
+    if (engine.id === "omniglyph") return ctx.state?.omniglyph?.reason || "nothing_to_remove";
     if (engine.id === "rtk") return "no_matching_tool_output_filter";
     return "nothing_to_remove";
   }
@@ -9891,10 +10251,10 @@ ${GCF_FENCE_CLOSE}`;
       const original = before[replacement.index];
       if (typeof original !== "string" || ccr.map?.[replacement.hash] !== original) continue;
       const expected = buildCcrReplacementText(original, buildCcrMarker2(replacement.hash, original.length));
-      const count = counts.get(expected) || 0;
-      if (replacement.text === expected && count > 0) {
+      const count2 = counts.get(expected) || 0;
+      if (replacement.text === expected && count2 > 0) {
         passed++;
-        counts.set(expected, count - 1);
+        counts.set(expected, count2 - 1);
       }
     }
     return { checked, passed };
@@ -9903,10 +10263,10 @@ ${GCF_FENCE_CLOSE}`;
     const before = texts(beforeBody, ctx.protocol), after = texts(body, ctx.protocol);
     let checked = 0, passed = 0;
     for (let i = 0; i < after.length; i++) {
-      const count = (after[i].match(/```gcf-generic/g) || []).length;
-      if (!count) continue;
-      checked += count;
-      if (canonicalJson(before[i]) === restoreText(after[i])) passed += count;
+      const count2 = (after[i].match(/```gcf-generic/g) || []).length;
+      if (!count2) continue;
+      checked += count2;
+      if (canonicalJson(before[i]) === restoreText(after[i])) passed += count2;
     }
     return { checked, passed };
   }
@@ -10002,6 +10362,12 @@ ${GCF_FENCE_CLOSE}`;
         if (engine.id === "ccr" && ctx.state && ctx.state.ccrRetrievalMode) {
           record.retrieval = ctx.state.ccrRetrievalMode;
         }
+        if (engine.id === "omniglyph" && ctx.state.omniglyph) {
+          for (const key of ["estimatedTextTokens", "imageTokens", "estimatedSavedTokens"]) {
+            const value = ctx.state.omniglyph[key];
+            if (Number.isFinite(value) && value >= 0) record[key] = value;
+          }
+        }
         if (changed) {
           record.afterBytes = byteLength2(body);
           currentBytes = record.afterBytes;
@@ -10036,6 +10402,7 @@ ${GCF_FENCE_CLOSE}`;
     }
     const preserved = guard.restore();
     const afterBytes = byteLength2(body);
+    const hasGlyphImages = !preserved.rolledBack && records.some((s) => s.id === "omniglyph" && s.status === "hit");
     return {
       version: TELEMETRY_VERSION,
       ts: (/* @__PURE__ */ new Date()).toISOString(),
@@ -10048,7 +10415,8 @@ ${GCF_FENCE_CLOSE}`;
       savedBytes: Math.max(0, beforeBytes - afterBytes),
       savedPct: beforeBytes ? Math.round((beforeBytes - afterBytes) / beforeBytes * 1e4) / 100 : 0,
       estimatedBeforeTokens: Math.ceil(beforeBytes / 4),
-      estimatedAfterTokens: Math.ceil(afterBytes / 4),
+      estimatedAfterTokens: hasGlyphImages ? null : Math.ceil(afterBytes / 4),
+      ...hasGlyphImages ? { tokenEstimation: "unavailable_for_images" } : {},
       totalMs: Date.now() - started,
       budgetMs: budgetMs || 250,
       budgetExceeded: budgetHit,
@@ -10097,7 +10465,7 @@ ${GCF_FENCE_CLOSE}`;
   }
   async function runLab(request, options = {}) {
     const body = parseRequest(request);
-    const { id: id15, mode, protocol, strategy } = request;
+    const { id: id16, mode, protocol, strategy } = request;
     const meta = typeof strategy === "string" ? engineById(strategy) : null;
     if (!meta) inputError("\u7B56\u7565\u4E0D\u5728\u5F15\u64CE\u76EE\u5F55\u4E2D", "the strategy is not in the engine catalog");
     if (meta.available === false) inputError("\u7B56\u7565\u5F53\u524D\u4E0D\u53EF\u7528", "the strategy is currently unavailable");
@@ -10120,7 +10488,7 @@ ${GCF_FENCE_CLOSE}`;
       const record = report.strategies.find((item) => item.id === strategy) || null;
       const after = body;
       return {
-        id: id15,
+        id: id16,
         ok: true,
         at: (/* @__PURE__ */ new Date()).toISOString(),
         mode,
@@ -10136,7 +10504,7 @@ ${GCF_FENCE_CLOSE}`;
       };
     } catch (error) {
       return {
-        id: id15,
+        id: id16,
         ok: false,
         at: (/* @__PURE__ */ new Date()).toISOString(),
         mode,

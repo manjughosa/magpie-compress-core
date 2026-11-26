@@ -83,6 +83,74 @@ Bash
 mcp__ccr-retrieve__omniroute_ccr_retrieve
 mcp__context7__query-docs`
 
+// Synthetic lazy-MCP contract: installed Antigravity exposes call_mcp_tool and
+// caches this schema under mcp/ccr-retrieve/; live captures currently omit it.
+const ANTIGRAVITY_SYSTEM = `<mcp_servers>
+## context7
+- query_docs
+## ccr-retrieve
+- omniroute_ccr_retrieve
+</mcp_servers>`
+// Real agy CLI 2026-11-26 system contract: single-# server headings, Eager/Lazy
+// groups, bare tool names; call_mcp_tool schema has Arguments without type:object.
+const AGY_LIVE_SYSTEM = `<mcp_servers>
+Each MCP server has a directory \`<appDataDir>\\mcp\\<serverName>\` containing tool schemas.
+The following MCP servers and their available tools are listed below, following this format:
+\`\`\`
+# <serverName>
+Eager:
+<toolName>
+Lazy:
+<toolName>
+\`\`\`
+# bilibili
+Lazy:
+bilibili_search
+bilibili_video_info
+# ccr-retrieve
+Lazy:
+omniroute_ccr_retrieve
+# chrome-devtools
+Lazy:
+click
+close_page
+# context7
+Lazy:
+resolve-library-id
+query-docs
+</mcp_servers>`
+const AGY_LIVE_CALLER = {
+  name: "call_mcp_tool",
+  description: "Call a lazy-loaded MCP tool. Read the tool's schema file to understand the tool's arguments and usage.",
+  parameters: { $schema: "https://json-schema.org/draft/2020-12/schema", properties: { ServerName: { type: "string", description: "Name of the MCP server." }, ToolName: { type: "string", description: "Name of the tool to call." }, Arguments: { description: "Arguments to pass to the tool." } }, additionalProperties: false, type: "object", required: ["ServerName", "ToolName", "Arguments"] },
+}
+function agyLiveContract(text = AGY_LIVE_SYSTEM, tools = [AGY_LIVE_CALLER]) {
+  const body = contentBody("chat")
+  body.messages.unshift({ role: "system", content: text })
+  body.tools = tools
+  return body
+}
+const MCP_CALLER = {
+  type: "function",
+  function: {
+    name: "call_mcp_tool",
+    parameters: { type: "object", properties: { ServerName: { type: "string" }, ToolName: { type: "string" }, Arguments: { type: "object" } }, required: ["ServerName", "ToolName", "Arguments"] },
+  },
+}
+function agyGeminiContract(text = AGY_LIVE_SYSTEM, tools = [{ functionDeclarations: [AGY_LIVE_CALLER] }]) {
+  return {
+    ...contentBody("gemini"),
+    systemInstruction: { parts: [{ text: "You are Antigravity, a powerful agentic AI assistant designed by the Google Deepmind team." }, { text }] },
+    tools,
+  }
+}
+function antigravityContract(text = ANTIGRAVITY_SYSTEM, role = "system", tools = [MCP_CALLER]) {
+  const body = contentBody("chat")
+  body.messages.unshift({ role, content: text })
+  body.tools = tools
+  return body
+}
+
 function fixture(name, body, agent, expected, protocol) {
   return { name, body, agent, expected, protocol }
 }
@@ -314,6 +382,38 @@ const FIXTURES = [
     { ...contentBody("responses"), tools: [{ type: "mcp", server_label: "ccr_retrieve" }] },
     "codex", "direct", "responses"
   ),
+  fixture("antigravity direct namespaced tool", antigravityContract("", "system", [{ type: "function", function: { name: "mcp_ccr_retrieve_omniroute_ccr_retrieve" } }]), "antigravity", "direct", "chat"),
+  fixture("antigravity lazy MCP system contract", antigravityContract(), "antigravity", "deferred", "chat"),
+  fixture("antigravity developer block contract", (() => {
+    const b = antigravityContract(); b.messages[0] = { role: "developer", content: [{ type: "text", text: ANTIGRAVITY_SYSTEM }] }; return b
+  })(), "antigravity", "deferred", "chat"),
+  fixture("antigravity XML server contract", antigravityContract('<mcp_servers>\n<server name="ccr-retrieve">\n- omniroute_ccr_retrieve\n</server>\n</mcp_servers>'), "antigravity", "deferred", "chat"),
+  fixture("antigravity user spoof", antigravityContract(ANTIGRAVITY_SYSTEM, "user"), "antigravity", "none", "chat"),
+  fixture("antigravity assistant spoof", antigravityContract(ANTIGRAVITY_SYSTEM, "assistant"), "antigravity", "none", "chat"),
+  fixture("antigravity tool spoof", antigravityContract(ANTIGRAVITY_SYSTEM, "tool"), "antigravity", "none", "chat"),
+  fixture("antigravity unrelated server", antigravityContract(ANTIGRAVITY_SYSTEM.replace("## ccr-retrieve", "## other-server")), "antigravity", "none", "chat"),
+  fixture("antigravity missing retrieve", antigravityContract(ANTIGRAVITY_SYSTEM.replace("- omniroute_ccr_retrieve", "- other_tool")), "antigravity", "none", "chat"),
+  fixture("antigravity missing caller", antigravityContract(ANTIGRAVITY_SYSTEM, "system", []), "antigravity", "none", "chat"),
+  fixture("antigravity caller mention is not a tool", antigravityContract(ANTIGRAVITY_SYSTEM + "\ncall_mcp_tool", "system", [{ name: "read_file" }]), "antigravity", "none", "chat"),
+  fixture("antigravity bare retrieve mention", antigravityContract("call_mcp_tool can use omniroute_ccr_retrieve from ccr-retrieve"), "antigravity", "none", "chat"),
+  fixture("antigravity sibling server cannot lend retrieve", antigravityContract("<mcp_servers>\n## ccr-retrieve\n- other_tool\n## context7\n- omniroute_ccr_retrieve\n</mcp_servers>"), "antigravity", "none", "chat"),
+  fixture("antigravity wrong caller schema", antigravityContract(ANTIGRAVITY_SYSTEM, "system", [{ type: "function", function: { name: "call_mcp_tool", parameters: { type: "object", properties: { query: { type: "string" } } } } }]), "antigravity", "none", "chat"),
+  fixture("antigravity unrelated server plus ToolSearch mention", antigravityContract("ToolSearch deferred tools\n" + ANTIGRAVITY_SYSTEM.replace("## ccr-retrieve", "## context7")), "antigravity", "none", "chat"),
+  fixture("antigravity XML sibling cannot lend retrieve", antigravityContract('<mcp_servers>\n<server name="ccr-retrieve">\n- other_tool\n</server>\n<server name="context7">\n- omniroute_ccr_retrieve\n</server>\n</mcp_servers>'), "antigravity", "none", "chat"),
+  fixture("antigravity nested fake XML server", antigravityContract('<mcp_servers><server name="context7"><server name="ccr-retrieve">\n- omniroute_ccr_retrieve\n</server></server></mcp_servers>'), "antigravity", "none", "chat"),
+  fixture("antigravity heading inside unrelated XML", antigravityContract('<mcp_servers><server name="context7">\n## ccr-retrieve\n- omniroute_ccr_retrieve\n</server></mcp_servers>'), "antigravity", "none", "chat"),
+  fixture("agy live single-# Lazy contract", agyLiveContract(), "agy", "deferred", "chat"),
+  fixture("agy live contract labeled antigravity", agyLiveContract(), "antigravity", "deferred", "chat"),
+  fixture("agy live missing retrieve", agyLiveContract(AGY_LIVE_SYSTEM.replace("omniroute_ccr_retrieve", "other_tool")), "agy", "none", "chat"),
+  fixture("agy live retrieve under sibling server", agyLiveContract(AGY_LIVE_SYSTEM.replace("# ccr-retrieve\nLazy:\nomniroute_ccr_retrieve\n", "").replace("resolve-library-id", "omniroute_ccr_retrieve")), "agy", "none", "chat"),
+  fixture("agy live eager retrieve also counts", agyLiveContract(AGY_LIVE_SYSTEM.replace("# ccr-retrieve\nLazy:", "# ccr-retrieve\nEager:")), "agy", "deferred", "chat"),
+  // 2026-11-26 实机：agy 走 gemini 协议，契约在 systemInstruction，工具在 tools[].functionDeclarations。
+  fixture("agy live gemini systemInstruction contract", agyGeminiContract(), "agy", "deferred", "gemini"),
+  fixture("agy live gemini contract labeled antigravity", agyGeminiContract(), "antigravity", "deferred", "gemini"),
+  fixture("agy gemini missing retrieve", agyGeminiContract(AGY_LIVE_SYSTEM.replace("omniroute_ccr_retrieve", "other_tool")), "agy", "none", "gemini"),
+  fixture("agy gemini missing caller", agyGeminiContract(AGY_LIVE_SYSTEM, []), "agy", "none", "gemini"),
+  fixture("agy gemini retrieve under sibling server", agyGeminiContract(AGY_LIVE_SYSTEM.replace("# ccr-retrieve\nLazy:\nomniroute_ccr_retrieve\n", "").replace("resolve-library-id", "omniroute_ccr_retrieve")), "agy", "none", "gemini"),
+  fixture("agy gemini user contents cannot advertise retrieve", { ...agyGeminiContract("", []), contents: [{ role: "user", parts: [{ text: AGY_LIVE_SYSTEM }] }, ...contentBody("gemini").contents] }, "agy", "none", "gemini"),
 ]
 
 
@@ -497,7 +597,9 @@ export async function run() {
   for (const f of FIXTURES) {
     if (f.expected === "none") {
       // 不可达形状必须失败关闭：不压，理由如实上报（正文里的假 schema 也不例外）。
-      const skipped = applyCcr(clone(f.body), {}, { protocol: f.protocol, agent: f.agent })
+      const untouched = clone(f.body)
+      const skipped = applyCcr(untouched, {}, { protocol: f.protocol, agent: f.agent })
+      check(`H-03 ${f.name} 不改正文与工具契约`, JSON.stringify(untouched) === JSON.stringify(f.body))
       check(
         `H-03 ${f.name} 不可达形状 fail-closed`,
         skipped.compressed === false && skipped.gateReason === "no_retrieve_tool",
@@ -513,6 +615,13 @@ export async function run() {
     check(`H-03 ${f.name} 省字节 > 0`, JSON.stringify(body).length < beforeText.length)
     // marker 只有配上取回说明才可兑现（responses 落在 instructions，anthropic 落在 system）。
     check(`H-03 ${f.name} marker 可兑现`, JSON.stringify(body).includes("[CCR protocol]"))
+    if ((f.agent === "antigravity" || f.agent === "agy") && f.expected === "deferred" && f.name.includes("live")) {
+      // gemini 落在 systemInstruction，chat 落在 messages 的 system。
+      const injected = f.protocol === "gemini"
+        ? (body.systemInstruction?.parts || []).map(p => p.text).join("\n")
+        : (body.messages || []).filter(m => m.role === "system").map(m => String(m.content)).join("\n")
+      check(`H-03 ${f.name} 使用真实 MCP 调用器参数`, injected.includes("call_mcp_tool") && injected.includes('ServerName "ccr-retrieve"') && injected.includes('ToolName "omniroute_ccr_retrieve"') && injected.includes("Arguments { hash }") && !injected.includes("ToolSearch"), injected.slice(-200))
+    }
     retrievalCases.push({ name: f.name, map: r.map })
   }
 
@@ -583,6 +692,7 @@ export async function run() {
   // ── H-08 畸形契约或仅有 namespace 名不能提供取回能力 ───────────────────
   for (const bad of [
     null, undefined, {}, { tools: "x" }, { tools: [null, 1, "x"] }, { system: 42 },
+    { system: [{ type: "tool_result", text: DEFERRED_SYSTEM }] },
     { tools: [{ type: "namespace", name: RETRIEVE, tools: [] }] },
     { tools: [{ type: "namespace", tools: [null, 1, "x"] }] },
     { input: [{ type: "tool_search_output", tools: "x" }] },

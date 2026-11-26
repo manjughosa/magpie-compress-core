@@ -29,6 +29,12 @@
 //   没有可用数据）。tier 3 的硬依据：MIN_SAVE_RATIO = 0.25，只有能压到原文 75% 以下才输出，
 //   命中包压缩率结构上必然 ≥25%，排除 L1/L2；厂家标准用例（20 行 × 4 列含 2 个常量列）精算 30.8%；
 //   16 个 Pod 的扁平 YAML 清单形状精算 68%（接近 L4）。待开启后跑一次 bench 回填 tierPct / tierN。
+//   2026-11-26 另有两条按算法推算而非 bench 定级（都测不出真实压缩率，不填 tierPct / tierN）：
+//   omniglyph 归 L2：收益门控只在「图片 token×1.25 + 说明 < 文本 token×0.8」时才替换，
+//   命中段结构上至少省 20% 文本 token，且每次最多 4 个候选；它是按 token 计费不是按字节，
+//   PNG base64 会让整包字节失真，所以不报 tierPct。
+//   llm 归 L3：默认 compressionRate = 0.5（后端被要求压到原文 50%），但代码/指令/路径/错误行
+//   先被墓碑化不外发，真实命中低于 50%；默认后端是 no-op，无实测值。
 
 export const ENGINES = [
   {
@@ -367,17 +373,19 @@ export const ENGINES = [
     inputScope: "messages",
     available: true,
     requires: "可选：由可信 Bun 宿主配置现有网关的 chat-completion 后端；未配置时 no-op",
-    tier: null,
+    tier: 3,
   },
   {
     id: "omniglyph",
     fields: [
-      { key: "dpi", type: "number", label: "渲染 DPI", description: "上下文转图片时的清晰度", defaultValue: 150, min: 72, max: 300 },
+      { key: "dpi", type: "number", label: "渲染 DPI", description: "72–300；225 及以上使用双倍字形像素，当前单页容量低于 8000 字符门槛，会保留原文。", defaultValue: 150, min: 72, max: 300 },
+      { key: "imagePassthrough", type: "boolean", label: "确认图片原样直传", description: "默认关闭。仅在已确认当前路由直传原图、不缩放或 OCR 转写时开启；这是操作者声明，不是自动探测。宿主明确否定时仍跳过。", defaultValue: false },
+      { key: "cachePolicy", type: "select", label: "文本缓存状态", description: "默认未知时不压；仅对已确认未命中缓存的输入估算收益。缓存命中可能比图片更便宜。", defaultValue: "unknown", options: [{ value: "unknown", label: "未知或已缓存" }, { value: "uncached", label: "已确认未缓存" }] },
     ],
     label: "OmniGlyph",
     description:
-      "Experimental context-as-image encoding routed directly to Claude Fable 5 only — the most aggressive and least broadly compatible option; not recommended as a general-purpose default.",
-    why: "把上下文编码成图片喂给模型（实验性，只对 Claude Fable 5 直连有效，最激进也最不通用）。",
+      "Experimental ASCII history as a 1-bit PNG. Requires native Anthropic Claude Fable 5, explicitly confirmed byte-preserving image transport and uncached input. OCR is lossy; unknown routes and unprofitable inputs pass through unchanged.",
+    why: "把历史 ASCII 用户文本编码为图片；仅支持直传原图的 Claude Fable 5，默认关闭。",
     stackPriority: 90,
     lossy: true,
     cacheImpact: "high",
@@ -385,9 +393,9 @@ export const ENGINES = [
     levels: null,
     sampling: false,
     inputScope: "messages",
-    available: false,
-    requires: "需要 omniglyph npm 包与支持图片直传的供应商",
-    tier: null,
+    available: true,
+    requires: "仅原生 Anthropic + Claude Fable 5；需确认图片原样直传和文本未缓存；仅 ASCII 历史用户文本，OCR 有损",
+    tier: 2,
   },
 ]
 

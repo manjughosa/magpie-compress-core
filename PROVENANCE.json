@@ -176,6 +176,24 @@
       "license": "Apache-2.0"
     },
     {
+      "name": "OmniGlyph",
+      "repository": "https://github.com/diegosouzapw/OmniGlyph",
+      "commit": "6229a226d53e814c72dc0cd50f1cb5edd0a77174",
+      "used_by": ["engines/omniglyph.js", "engines/omniglyph-font.js"],
+      "note": "Context-as-image rendering and 28px Anthropic patch estimates adapted from src/core/render.ts and src/core/anthropic-vision.ts, cross-checked against cheaper-inference/OmniRoute open-sse/services/compression/engines/omniglyphAdapter.ts and imageTransportPolicy.ts at 8b19a44c124b5814f6313306152ffddbac44dbe7. Synchronous PNG/DEFLATE is a local implementation, not the upstream async CompressionStream encoder. Only printable ASCII from src/core/atlas.ts is included; Unifont data is excluded.",
+      "license": "MIT",
+      "license_file": "LICENSES/OmniGlyph-MIT.txt"
+    },
+    {
+      "name": "Spleen",
+      "repository": "https://github.com/fcambus/spleen",
+      "used_by": ["engines/omniglyph-font.js"],
+      "note": "95 printable ASCII 5x8 glyphs extracted from OmniGlyph src/core/atlas.ts at 6229a226d53e814c72dc0cd50f1cb5edd0a77174. Hash is of the extracted 475 binary glyph bytes, not the upstream atlas file.",
+      "ascii_subset_sha256": "0b876fd628d1a511cb59c89f5749247904386bccea656dff3987fbb763090edd",
+      "license": "BSD-2-Clause",
+      "license_file": "LICENSES/Spleen-BSD-2-Clause.txt"
+    },
+    {
       "name": "gcf-typescript",
       "repository": "https://github.com/blackwell-systems/gcf-typescript",
       "used_by": ["engines/gcf/encode.js", "engines/gcf/decode.js"],

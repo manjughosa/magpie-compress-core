@@ -14,6 +14,7 @@ import * as llm from "./llm.js"
 import * as ccr from "./ccr/index.js"
 import * as readLifecycle from "./read-lifecycle.js"
 import * as leanctxStructured from "./leanctx-structured.js"
+import * as omniglyph from "./omniglyph.js"
 import { ENGINES, ORDER, engineById } from "../catalog.js"
 
 const MODULES = {
@@ -31,6 +32,7 @@ const MODULES = {
   llm,
   ccr,
   "read-lifecycle": readLifecycle,
+  omniglyph,
 }
 
 // id -> { ...catalog 元数据, ...引擎实现, ported: true }
