@@ -33,6 +33,7 @@ export const suites = [
   "llm.test.mjs",
   "omniglyph.test.mjs",
   "ccr.test.mjs",
+  "ccr-current-turn.test.mjs",
   "harness-matrix.test.mjs",
   "ccr-persist.test.mjs",
   "active-shapes.test.mjs",

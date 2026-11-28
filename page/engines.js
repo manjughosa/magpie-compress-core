@@ -101,6 +101,13 @@ globalThis.CompressCatalog = {
           "max": 10
         },
         {
+          "key": "preserveCurrentTurn",
+          "type": "boolean",
+          "label": "保护当前轮",
+          "description": "默认开启：最后一条 assistant 之后的内容（没有 assistant 时为全部内容）不换成 CCR 指针；显式关闭才允许折叠当前轮。",
+          "defaultValue": true
+        },
+        {
           "key": "requireRetrieveTool",
           "type": "boolean",
           "label": "要求调用方能取回",

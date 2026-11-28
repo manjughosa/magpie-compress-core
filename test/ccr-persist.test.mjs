@@ -89,7 +89,7 @@ export async function run() {
     const overBody = {
       model: "m",
       tools: [retrieveTool],
-      messages: [{ role: "user", content: OVER_CAP_TEXT }],
+      messages: [{ role: "user", content: OVER_CAP_TEXT }, { role: "assistant", content: "ack" }],
     }
     const overBefore = JSON.stringify(overBody)
     const shared = makeStore()
@@ -112,7 +112,7 @@ export async function run() {
     const exactBody = {
       model: "m",
       tools: [retrieveTool],
-      messages: [{ role: "user", content: EXACT_CAP_TEXT }],
+      messages: [{ role: "user", content: EXACT_CAP_TEXT }, { role: "assistant", content: "ack" }],
     }
     const exactShared = makeStore()
     const exactRecord = runPipeline(exactBody, {
@@ -231,7 +231,7 @@ export async function run() {
     const body = {
       model: "m",
       tools: [retrieveTool],
-      messages: [{ role: "user", content: text }],
+      messages: [{ role: "user", content: text }, { role: "assistant", content: "ack" }],
     }
     const before = JSON.stringify(body)
     const ctx = { protocol: "chat", state: {} }

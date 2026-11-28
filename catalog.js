@@ -66,6 +66,7 @@ export const ENGINES = [
     fields: [
       { key: "minBlockBytes", type: "number", label: "最小块字节", description: "小于这个大小的块不换成引用", defaultValue: 2048, min: 256, max: 65536 },
       { key: "minRepeat", type: "number", label: "最少重复次数", description: "同一块至少出现几次才折叠；1 表示不要求重复", defaultValue: 1, min: 1, max: 10 },
+      { key: "preserveCurrentTurn", type: "boolean", label: "保护当前轮", description: "最后一条 assistant 之后的内容不换成 CCR 指针；没有 assistant 时全部保留。", defaultValue: true },
     ],
     label: "CCR",
     description:

@@ -141,6 +141,13 @@ export const configSchema = [
     max: 10,
   },
   {
+    key: "preserveCurrentTurn",
+    type: "boolean",
+    label: "保护当前轮",
+    description: "默认开启：最后一条 assistant 之后的内容（没有 assistant 时为全部内容）不换成 CCR 指针；显式关闭才允许折叠当前轮。",
+    defaultValue: true,
+  },
+  {
     key: "requireRetrieveTool",
     type: "boolean",
     label: "要求调用方能取回",
@@ -671,6 +678,15 @@ export function applyCcr(body, cfg, opts) {
   const shared = !!(opts.store && opts.store.entries instanceof Map)
   const store = shared ? opts.store : makeStore()
   const segments = view.segments
+  const preserveCurrentTurn = cfg["preserveCurrentTurn"] !== false
+  let lastAssistant = -1
+  if (preserveCurrentTurn) {
+    for (const seg of segments) {
+      if (seg.role === "assistant" && seg.index >= 0) {
+        lastAssistant = Math.max(lastAssistant, seg.index)
+      }
+    }
+  }
   const originals = segments.map((s) => s.text)
   const corpus = minRepeat > 1 ? originals.join("\n") : ""
   const replaceOpts = { minChars, minBlockBytes, minRepeat, corpus, principalId, rampFactor }
@@ -686,6 +702,11 @@ export function applyCcr(body, cfg, opts) {
     originalChars += originals[i].length
     // 上游保守守卫：system 永不碰；tool 输出永不碰（否则 agent 循环会断）。
     if (seg.role === "system" || seg.toolOutput) {
+      newChars += originals[i].length
+      continue
+    }
+    // Keep current input readable; only historical segments become references.
+    if (preserveCurrentTurn && (lastAssistant < 0 || seg.index > lastAssistant)) {
       newChars += originals[i].length
       continue
     }

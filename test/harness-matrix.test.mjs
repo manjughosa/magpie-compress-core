@@ -19,6 +19,7 @@ import { fileURLToPath } from "node:url"
 import { applyCcr, detectRetrieveCapability, makeStore } from "../engines/ccr/index.js"
 import { createPersistentCcrStore } from "../ccr-store-file.js"
 import { callerSupportsDirectRetrieve } from "../harness.js"
+import { conversationView } from "../adapter.js"
 import * as dedup from "../engines/session-dedup.js"
 
 export const name = "harness-matrix"
@@ -611,6 +612,8 @@ export async function run() {
     const beforeText = JSON.stringify(body)
     const r = applyCcr(body, {}, { protocol: f.protocol, agent: f.agent, store: shared })
     check(`H-03 ${f.name} 命中`, r.compressed === true, `gate=${r.gateReason || "-"}`)
+    const currentUser = conversationView(body, f.protocol).segments.filter(s => s.role === "user" && !s.toolOutput).at(-1)
+    check(`H-03 ${f.name} 当前输入逐字保留`, currentUser?.text === BIG && r.replacedCount === 1)
     check(`H-03 ${f.name} retrievalMode=${f.expected}`, r.retrievalMode === f.expected, r.retrievalMode)
     check(`H-03 ${f.name} 省字节 > 0`, JSON.stringify(body).length < beforeText.length)
     // marker 只有配上取回说明才可兑现（responses 落在 instructions，anthropic 落在 system）。

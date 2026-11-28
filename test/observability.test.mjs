@@ -104,7 +104,7 @@ export async function run() {
       const ccrCtx = () => ({ protocol: "chat", model: "ccr-hook", agent: "node-test", origin: "local", state: {}, options: ccrOn })
 
       // OBS-16 落盘必须发生在 onRequest 返回之前：这里不调用任何 flush。
-      const body = { model: "ccr-hook", tools: [tool], messages: [{ role: "user", content: text }] }
+      const body = { model: "ccr-hook", tools: [tool], messages: [{ role: "user", content: text }, { role: "assistant", content: "ack" }] }
       const out = JSON.stringify((await hooks.onRequest(body, ccrCtx())) ?? body)
       const docText = await readFile(storePath, "utf8").catch(() => "")
       let disk = hydrateCcrStore(null)
@@ -118,7 +118,7 @@ export async function run() {
       // 任何平台都写不出去（不依赖 chmod，也不假设只读盘）。原文写不进去就不能发 marker。
       await rm(ccrDir, { recursive: true, force: true }).catch(() => {})
       await writeFile(ccrDir, "x").catch(() => {})
-      const brokenBody = { model: "ccr-hook", tools: [tool], messages: [{ role: "user", content: text + "\n" + "z".repeat(3000) }] }
+      const brokenBody = { model: "ccr-hook", tools: [tool], messages: [{ role: "user", content: text + "\n" + "z".repeat(3000) }, { role: "assistant", content: "ack" }] }
       const before = JSON.stringify(brokenBody)
       const brokenOut = JSON.stringify((await hooks.onRequest(brokenBody, ccrCtx())) ?? brokenBody)
       check("OBS-17 写不出去时原文原样返回、无 marker",

@@ -1,5 +1,7 @@
 // test/ccr.test.mjs — ccr 引擎移植测试（内存 store 版）。
 // 覆盖：能压 / 无收益返回 false / 畸形输入不抛 / 门控 / 阈值 / 幂等 / 多协议 / 取回查询。
+// Compression fixtures include an assistant acknowledgement so their input is history.
+// Default current-turn behavior is exercised separately in ccr-current-turn.test.mjs.
 
 import {
   apply,
@@ -44,7 +46,7 @@ const retrieveTool = { type: "function", function: { name: "omniroute_ccr_retrie
 const chatWithTool = (text) => ({
   model: "m",
   tools: [retrieveTool],
-  messages: [{ role: "user", content: text }],
+  messages: [{ role: "user", content: text }, { role: "assistant", content: "ack" }],
 })
 
 export async function run() {
@@ -84,10 +86,10 @@ export async function run() {
 
   // ---- 门控：调用方没有 retrieve 工具就不压 ----
   {
-    const body = { model: "m", messages: [{ role: "user", content: big(4000) }] }
+    const body = { model: "m", messages: [{ role: "user", content: big(4000) }, { role: "assistant", content: "ack" }] }
     check("无 retrieve 工具 → false", apply(body, ctxFor("chat"), {}) === false)
     check("body 未被改动", body.messages[0].content.length === 4000)
-    const forced = { model: "m", messages: [{ role: "user", content: big(4000) }] }
+    const forced = { model: "m", messages: [{ role: "user", content: big(4000) }, { role: "assistant", content: "ack" }] }
     check(
       "requireRetrieveTool:false 解除门控",
       apply(forced, ctxFor("chat"), { requireRetrieveTool: false }) === true
@@ -102,35 +104,35 @@ export async function run() {
     const ompBody = {
       model: "m",
       tools: [{ type: "function", function: { name: "eval" } }],
-      messages: [{ role: "user", content: big(4000) }],
+      messages: [{ role: "user", content: big(4000) }, { role: "assistant", content: "ack" }],
     }
     check("omp + eval → 间接可达", callerReachesRetrieveIndirectly(ompBody, "omp") !== null)
     // 正例：opencode + execute 工具
     const opencodeBody = {
       model: "m",
       tools: [{ type: "function", function: { name: "execute" } }],
-      messages: [{ role: "user", content: big(4000) }],
+      messages: [{ role: "user", content: big(4000) }, { role: "assistant", content: "ack" }],
     }
     check("opencode + execute → 间接可达", callerReachesRetrieveIndirectly(opencodeBody, "opencode") !== null)
     // 正例：codex + exec 工具
     const codexBody = {
       model: "m",
       tools: [{ type: "function", function: { name: "exec" } }],
-      messages: [{ role: "user", content: big(4000) }],
+      messages: [{ role: "user", content: big(4000) }, { role: "assistant", content: "ack" }],
     }
     check("codex shell alone does not prove retrieval", callerReachesRetrieveIndirectly(codexBody, "codex") === null)
     // 正例：codex + exec_command 工具（真实 codex 请求里的名字）
     const codexExecCmdBody = {
       model: "m",
       tools: [{ type: "function", function: { name: "exec_command" } }],
-      messages: [{ role: "user", content: big(4000) }],
+      messages: [{ role: "user", content: big(4000) }, { role: "assistant", content: "ack" }],
     }
     check("codex exec_command alone does not prove retrieval", callerReachesRetrieveIndirectly(codexExecCmdBody, "codex") === null)
     // 负例：白名单 agent 但没有 code tool
     const noCodeTool = {
       model: "m",
       tools: [{ type: "function", function: { name: "read_file" } }],
-      messages: [{ role: "user", content: big(4000) }],
+      messages: [{ role: "user", content: big(4000) }, { role: "assistant", content: "ack" }],
     }
     check("omp 无 code tool → 不可达", callerReachesRetrieveIndirectly(noCodeTool, "omp") === null)
     // 负例：非白名单 agent 有 code tool
@@ -144,7 +146,7 @@ export async function run() {
     const ompChat = {
       model: "m",
       tools: [{ type: "function", function: { name: "eval" } }],
-      messages: [{ role: "user", content: text }],
+      messages: [{ role: "user", content: text }, { role: "assistant", content: "ack" }],
     }
     const changed = apply(ompChat, { ...ctxFor("chat"), agent: "omp" }, {})
     check("omp + eval 集成：能压", changed === true)
@@ -154,7 +156,7 @@ export async function run() {
     const ocChat = {
       model: "m",
       tools: [{ type: "function", function: { name: "execute" } }],
-      messages: [{ role: "user", content: text }],
+      messages: [{ role: "user", content: text }, { role: "assistant", content: "ack" }],
     }
     const ocChanged = apply(ocChat, { ...ctxFor("chat"), agent: "opencode" }, {})
     check("opencode + execute 集成：能压", ocChanged === true)
@@ -162,7 +164,7 @@ export async function run() {
     // A shell and search tool do not establish an available retrieve transport.
     const codexRespBody = {
       model: "m",
-      input: [{ role: "user", content: [{ type: "input_text", text }] }],
+      input: [{ role: "user", content: [{ type: "input_text", text }] }, { role: "assistant", content: [{ type: "output_text", text: "ack" }] }],
       tools: [{ type: "function", name: "exec_command" }, { type: "function", name: "tool_search" }],
     }
     const codexBefore = JSON.stringify(codexRespBody)
@@ -170,7 +172,7 @@ export async function run() {
     check("Codex without retrieve remains verbatim", codexChanged === false && JSON.stringify(codexRespBody) === codexBefore)
     const codexFlatBody = {
       model: "m",
-      input: [{ role: "user", content: [{ type: "input_text", text }] }],
+      input: [{ role: "user", content: [{ type: "input_text", text }] }, { role: "assistant", content: [{ type: "output_text", text: "ack" }] }],
       tools: [{ type: "function", name: "mcp__ccr-retrieve__omniroute_ccr_retrieve" }],
     }
     check("Codex declared retrieve still compresses", apply(codexFlatBody, { ...ctxFor("responses"), agent: "codex" }, {}) === true)
@@ -178,7 +180,7 @@ export async function run() {
     const claudeChat = {
       model: "m",
       tools: [{ type: "function", function: { name: "eval" } }],
-      messages: [{ role: "user", content: text }],
+      messages: [{ role: "user", content: text }, { role: "assistant", content: "ack" }],
     }
     check("claude + eval 集成：不压（claude 不走间接）", apply(claudeChat, { ...ctxFor("chat"), agent: "claude" }, {}) === false)
     // 变体文本含 callHint
@@ -224,7 +226,7 @@ export async function run() {
       tools: [retrieveTool],
       messages: [{ role: "user", content: text }, { role: "assistant", content: "ok" }, { role: "user", content: text }],
     }
-    const changed = apply(twice, ctxFor("chat"), { minRepeat: 2 })
+    const changed = apply(twice, ctxFor("chat"), { minRepeat: 2, preserveCurrentTurn: false })
     // 注入的 system instruction 里也含 "[CCR retrieve hash=" 字样，按 role 排除
     const markers = twice.messages.filter((m) => m.role !== "system" && m.content.includes("[CCR retrieve hash=")).length
     check("minRepeat 2 且出现两次 → 两段都压", changed === true && markers === 2)
@@ -241,6 +243,7 @@ export async function run() {
         { role: "assistant", content: "call" },
         { role: "tool", content: text, tool_call_id: "c1" },
         { role: "user", content: text },
+        { role: "assistant", content: "ack" },
       ],
     }
     const changed = apply(body, ctxFor("chat"), {})
@@ -257,7 +260,7 @@ export async function run() {
     const responses = {
       model: "m",
       tools: [retrieveTool],
-      input: [{ role: "user", content: [{ type: "input_text", text }] }],
+      input: [{ role: "user", content: [{ type: "input_text", text }] }, { role: "assistant", content: [{ type: "output_text", text: "ack" }] }],
     }
     check("responses 协议能压", apply(responses, ctxFor("responses"), {}) === true)
     check("responses 取回说明写入 instructions", responses.instructions.includes("[CCR protocol]"))
@@ -265,9 +268,9 @@ export async function run() {
     check("responses 取回说明不重复注入", injectCcrProtocolInstruction(secondResponses, "responses") === false)
     const codexMcp = { ...responses, tools: [{ type: "mcp", server_label: "ccr-retrieve" }] }
     check("Codex MCP server_label 可通过门控", callerSupportsCcrRetrieve(codexMcp) === true)
-    const anthropic = { model: "m", tools: [retrieveTool], messages: [{ role: "user", content: [{ type: "text", text }] }] }
+    const anthropic = { model: "m", tools: [retrieveTool], messages: [{ role: "user", content: [{ type: "text", text }] }, { role: "assistant", content: [{ type: "text", text: "ack" }] }] }
     check("anthropic 协议能压", apply(anthropic, ctxFor("anthropic"), {}) === true)
-    const gemini = { tools: [{ name: "omniroute_ccr_retrieve" }], contents: [{ role: "user", parts: [{ text }] }] }
+    const gemini = { tools: [{ name: "omniroute_ccr_retrieve" }], contents: [{ role: "user", parts: [{ text }] }, { role: "model", parts: [{ text: "ack" }] }] }
     check("gemini 协议能压", apply(gemini, ctxFor("gemini"), {}) === true)
     check("gemini 取回说明写入 systemInstruction", gemini.systemInstruction.parts[0].text.includes("[CCR protocol]"))
     check("未知协议 → false", apply(chatWithTool(text), ctxFor("weird"), { requireRetrieveTool: false }) === false)
@@ -414,7 +417,7 @@ export async function run() {
     const body = {
       model: "m",
       tools: [{ type: "function", function: { name: "omniroute_ccr_retrieve" } }],
-      messages: [{ role: "user", content: text }],
+      messages: [{ role: "user", content: text }, { role: "assistant", content: "ack" }],
     }
     const ctx = { protocol: "chat", state: {}, session: "sess-123" }
     const changed = apply(body, ctx, { enabled: true })

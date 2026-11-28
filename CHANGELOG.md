@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.6 — 2026-11-29
+
+- **CCR current input**: add `preserveCurrentTurn`, enabled by default. Content after the last assistant message is kept verbatim; with no assistant, all content is preserved. Set it to `false` to restore all-turn folding. Existing global preservation and size thresholds are unchanged. Protected content may fold once it becomes history, with a corresponding prompt-cache prefix change. This does not rewrite existing markers or protect the last assistant message itself. Thanks to aEgoist for the report and proposed guard (#5).
+- **Validation and UI**: cover default protection, explicit opt-out, historical retrieval, multiple content blocks, and global-preservation composition across Chat, Anthropic, Responses and Gemini. Expose the switch in the generated page catalog and lab bundle.
+
 ## 0.5.5 — 2026-11-13
 
 - **CCR defaults**: `minChars` is now 2000 rather than upstream's 600. The two thresholds are ANDed — a block folds only when it is at least `minChars` characters **and** `minBlockBytes` bytes — so in CJK text, where one character is three UTF-8 bytes, 600 characters against a 2048-byte floor meant a normal Chinese answer of roughly 683 characters was swapped for a marker and became unreadable on the next turn. 2000 leaves ordinary Chinese and English replies intact while tool output and long logs still fold. `minBlockBytes` stays at 2048, so English behaviour is unchanged.

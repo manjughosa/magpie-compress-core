@@ -106,9 +106,11 @@ Set `preserveCurrentTurn` to `true` for the conservative mode: everything after 
 
 `session-dedup` reads the same switch: by default it treats the turn being sent like any other, and only an explicit `preserveCurrentTurn: true` protects it. Same reason — protecting just that turn means the message is rewritten once in the next request, and the prefix moves with it.
 
-`test/prefix-stability.test.mjs` is the acceptance test for this: the transcript grows turn by turn and the prefix sent in each round must be byte-identical to the previous round — checked for the default preset, the safe preset, and every lossless engine on its own.
+CCR defaults `preserveCurrentTurn` to **`true`**: content after the last assistant message is never replaced with CCR pointers; if no assistant exists, everything is preserved. Set it to `false` to restore all-turn folding, for example `strategies.ccr: { enabled: true, preserveCurrentTurn: false }`. Old history can still fold; a protected message may be rewritten once when it becomes history, changing the prompt-cache prefix from that point. This protects against CCR only, does not protect the last assistant message itself, and does not repair existing markers. Use the pipeline-wide `preserve.lastTurns` to protect recent exchanges from all strategies.
 
-`preserve.lastTurns` defaults to `0` (no extra protection). Setting it to N keeps the newest N turns out of every rewrite; the turn rewrites itself once when it slides out of that window — that comes from the window, not from lite.
+`test/prefix-stability.test.mjs` checks the middleware path, which does not run CCR. `test/ccr-current-turn.test.mjs` checks current-turn protection and the transition to history in the trusted-host pipeline.
+
+`preserve.lastTurns` defaults to `0` (no extra protection). N counts user-message boundaries: in an ordinary `user → assistant → user(current)` sequence, `1` protects current input and `2` also protects the previous question and answer. Protected content is excluded from every rewrite; it may be rewritten once when it leaves the window.
 
 `preserve.system` defaults to `false`. Turning it on protects the whole system segment behind a placeholder for the length of the run, and the price is that the step which depends on the system text (say, "the same system prompt written twice keeps one copy") goes dead — the previous version defaulted it to `true`, which made that step a piece of dead configuration. Write `true` explicitly if the system segment must not move at all.
 

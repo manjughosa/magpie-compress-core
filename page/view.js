@@ -282,6 +282,7 @@
       preserveCurrentTurn: ["Preserve current turn", "Off by default: the turn being sent is deduplicated too, keeping the prefix strictly stable. On: send the current turn as-is; it is rewritten once when it becomes history, costing one cache miss."],
     },
     ccr: {
+      preserveCurrentTurn: ["Preserve current turn", "On by default: do not replace content after the last assistant message with CCR pointers; preserve everything when there is no assistant. Set false to allow current-turn folding."],
       minBlockBytes: ["Minimum block bytes", "Blocks smaller than this UTF-8 byte count are not replaced; 0 uses only the minChars character threshold."],
       minRepeat: ["Minimum repeats", "How many times the same block must appear in this body before folding; 1 = upstream semantics (no repeat required)."],
       requireRetrieveTool: ["Require the caller to retrieve", "Upstream gate: compress only when tools[] declares omniroute_ccr_retrieve. Turning it off leaves markers unredeemable and makes the engine effectively lossy."],

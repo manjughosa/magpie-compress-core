@@ -8169,6 +8169,13 @@ ${GCF_FENCE_CLOSE}`;
       max: 10
     },
     {
+      key: "preserveCurrentTurn",
+      type: "boolean",
+      label: "\u4FDD\u62A4\u5F53\u524D\u8F6E",
+      description: "\u9ED8\u8BA4\u5F00\u542F\uFF1A\u6700\u540E\u4E00\u6761 assistant \u4E4B\u540E\u7684\u5185\u5BB9\uFF08\u6CA1\u6709 assistant \u65F6\u4E3A\u5168\u90E8\u5185\u5BB9\uFF09\u4E0D\u6362\u6210 CCR \u6307\u9488\uFF1B\u663E\u5F0F\u5173\u95ED\u624D\u5141\u8BB8\u6298\u53E0\u5F53\u524D\u8F6E\u3002",
+      defaultValue: true
+    },
+    {
       key: "requireRetrieveTool",
       type: "boolean",
       label: "\u8981\u6C42\u8C03\u7528\u65B9\u80FD\u53D6\u56DE",
@@ -8571,6 +8578,15 @@ ${GCF_FENCE_CLOSE}`;
     const shared = !!(opts.store && opts.store.entries instanceof Map);
     const store = shared ? opts.store : makeStore();
     const segments = view.segments;
+    const preserveCurrentTurn = cfg["preserveCurrentTurn"] !== false;
+    let lastAssistant = -1;
+    if (preserveCurrentTurn) {
+      for (const seg of segments) {
+        if (seg.role === "assistant" && seg.index >= 0) {
+          lastAssistant = Math.max(lastAssistant, seg.index);
+        }
+      }
+    }
     const originals = segments.map((s) => s.text);
     const corpus = minRepeat > 1 ? originals.join("\n") : "";
     const replaceOpts = { minChars, minBlockBytes, minRepeat, corpus, principalId, rampFactor };
@@ -8583,6 +8599,10 @@ ${GCF_FENCE_CLOSE}`;
       const seg = segments[i];
       originalChars += originals[i].length;
       if (seg.role === "system" || seg.toolOutput) {
+        newChars += originals[i].length;
+        continue;
+      }
+      if (preserveCurrentTurn && (lastAssistant < 0 || seg.index > lastAssistant)) {
         newChars += originals[i].length;
         continue;
       }
@@ -9682,7 +9702,8 @@ ${GCF_FENCE_CLOSE}`;
       id: "ccr",
       fields: [
         { key: "minBlockBytes", type: "number", label: "\u6700\u5C0F\u5757\u5B57\u8282", description: "\u5C0F\u4E8E\u8FD9\u4E2A\u5927\u5C0F\u7684\u5757\u4E0D\u6362\u6210\u5F15\u7528", defaultValue: 2048, min: 256, max: 65536 },
-        { key: "minRepeat", type: "number", label: "\u6700\u5C11\u91CD\u590D\u6B21\u6570", description: "\u540C\u4E00\u5757\u81F3\u5C11\u51FA\u73B0\u51E0\u6B21\u624D\u6298\u53E0\uFF1B1 \u8868\u793A\u4E0D\u8981\u6C42\u91CD\u590D", defaultValue: 1, min: 1, max: 10 }
+        { key: "minRepeat", type: "number", label: "\u6700\u5C11\u91CD\u590D\u6B21\u6570", description: "\u540C\u4E00\u5757\u81F3\u5C11\u51FA\u73B0\u51E0\u6B21\u624D\u6298\u53E0\uFF1B1 \u8868\u793A\u4E0D\u8981\u6C42\u91CD\u590D", defaultValue: 1, min: 1, max: 10 },
+        { key: "preserveCurrentTurn", type: "boolean", label: "\u4FDD\u62A4\u5F53\u524D\u8F6E", description: "\u6700\u540E\u4E00\u6761 assistant \u4E4B\u540E\u7684\u5185\u5BB9\u4E0D\u6362\u6210 CCR \u6307\u9488\uFF1B\u6CA1\u6709 assistant \u65F6\u5168\u90E8\u4FDD\u7559\u3002", defaultValue: true }
       ],
       label: "CCR",
       description: "Lossless \u2014 replaces large repeated/contiguous blocks with content-addressed references instead of deleting them; the original content stays retrievable.",
