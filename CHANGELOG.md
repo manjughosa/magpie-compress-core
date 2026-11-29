@@ -4,6 +4,7 @@
 
 - **CCR current input**: add `preserveCurrentTurn`, enabled by default. Content after the last assistant message is kept verbatim; with no assistant, all content is preserved. Set it to `false` to restore all-turn folding. Existing global preservation and size thresholds are unchanged. Protected content may fold once it becomes history, with a corresponding prompt-cache prefix change. This does not rewrite existing markers or protect the last assistant message itself. Thanks to aEgoist for the report and proposed guard (#5).
 - **Validation and UI**: cover default protection, explicit opt-out, historical retrieval, multiple content blocks, and global-preservation composition across Chat, Anthropic, Responses and Gemini. Expose the switch in the generated page catalog and lab bundle.
+- **Packaging**: renamed from `@magpie-community/middleware-compress-core` to `magpie-compress-core`, published by the author from this repository. The plugin data directory is unchanged (`magpie/compress-core/`).
 
 ## 0.5.5 — 2026-11-13
 

@@ -9,9 +9,9 @@
 ## 装
 
 ```bash
-magpie plugin add @magpie-community/middleware-compress-core  # 从 registry 装
+magpie plugin add magpie-compress-core                       # 从 npm 装
 magpie plugin add <本目录>                                    # 本地目录
-magpie plugin add github:magpie-community/plugins             # 从仓库装（packages/compress-core）
+magpie plugin add github:manjughosa/magpie-compress-core      # 从仓库装
 ```
 
 装完 `magpie plugin list` 里应该能看到这个插件声明了 `middleware`、`hooks`、`page` 和一个 `usage` 面板。

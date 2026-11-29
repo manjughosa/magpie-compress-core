@@ -9,9 +9,9 @@ This is a full port of OmniRoute's compression strategies: same ids, names, prio
 ## Install
 
 ```bash
-magpie plugin add @magpie-community/middleware-compress-core   # from the registry
+magpie plugin add magpie-compress-core                        # from npm
 magpie plugin add <this directory>                            # from a local directory
-magpie plugin add github:magpie-community/plugins             # from the repo (packages/compress-core)
+magpie plugin add github:manjughosa/magpie-compress-core      # from the repository
 ```
 
 Afterwards `magpie plugin list` should show this plugin declaring `middleware`, `hooks`, `page` and one `usage` panel.
