@@ -36,6 +36,7 @@ export const suites = [
   "ccr-current-turn.test.mjs",
   "harness-matrix.test.mjs",
   "ccr-persist.test.mjs",
+  "cross-process.test.mjs",
   "active-shapes.test.mjs",
   "read-lifecycle.test.mjs",
   "body-limit.test.mjs",

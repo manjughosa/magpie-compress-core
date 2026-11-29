@@ -190,7 +190,7 @@ magpie 给页面和面板的沙箱是 `connect-src 'none'`，也没有文件系�
 
 ## 会话记录
 
-钩子能在**每一次**经过网关的请求上留一条快照。安装默认的 `package.json` 里 `capture` 是 **开**；代码只在 `options.capture === true` 时记录，显式写 `false` 关闭，自己构造 options 时省略这个键也不会记录。快照落在插件配置目录的 `captures/`，索引另存 `captures-index.json`，最多保留最近 50 条，每条上限 2MB。
+钩子能在**每一次**经过网关的请求上留一条快照。完整对话采集默认关闭，用户主动开启后才会记录：`package.json` 出厂值为 `capture: false`，代码只在 `options.capture === true` 时记录。打开 Options 编辑器并保存出厂选项不会开启采集。已有显式 `capture: true` 的配置会继续记录，直到用户主动关闭。快照落在插件配置目录的 `captures/`，索引另存 `captures-index.json`，最多保留最近 50 条，每条上限 2MB。
 
 页面的 CSP 是 `connect-src 'none'`，只放行插件自己的 `page/` 目录。所以数字和列表都由钩子发布成**包内 `page/` 目录**（`page-publish.js` 的落点，不是插件数据目录）下的两个脚本，页面用 `<script src>` 载入：`captures-index.js`（会话列表：id、时间、`agent`、模型、字节数）和 `compress-stats.js`（顶部统计与每个策略的 saving）。配置目录的原文只在 `captures/`；为了差异弹窗，钩子另把每条快照的 before/after 文本发布到 `page/captures/<id>.js`，这些本地生成物被 `.gitignore` 和 `package.json` 排除，但页面能读这份副本，不进安装包。行上的 `agent`（`dsh`、`pi` 等）标的是这条请求由哪一路 harness 发出。
 

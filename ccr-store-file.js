@@ -84,7 +84,7 @@ export async function loadCcrStoreFile(file) {
 /** 持久文件自身的体积保险丝（全局字节上限 64MB 的内容 + 元数据，再大就是坏了）。 */
 const MAX_CCR_STORE_FILE_BYTES = 80 * 1024 * 1024
 
-async function writeStoreFile(file, store) {
+async function writeStoreFile(file, store, knownKeys) {
   // The lock file lives beside the store, so the directory must exist first: an
   // `open(lock, "wx")` in a missing directory fails with ENOENT and the lock is
   // never taken (the whole write would be skipped).
@@ -99,6 +99,12 @@ async function writeStoreFile(file, store) {
     // 3 and release, and then this write put back the stale counts it read earlier.
     try {
       const old = hydrateCcrStore(JSON.parse(await readFile(file, "utf8")))
+      const keys = new Set(doc.entries.map(([key]) => key))
+      for (const [key, entry] of old.entries) {
+        // Another host may have persisted a new original since our load. Keep it;
+        // a key we already knew but removed locally is an intentional eviction.
+        if (!keys.has(key) && !knownKeys.has(key)) doc.entries.push([key, entry])
+      }
       for (const [k, v] of old.retrievalCounts) {
         if (v > (doc.retrievalCounts.find(([dk]) => dk === k)?.[1] || 0)) {
           const idx = doc.retrievalCounts.findIndex(([dk]) => dk === k)
@@ -125,11 +131,13 @@ async function writeStoreFile(file, store) {
  */
 export function createPersistentCcrStore(file = ccrStoreFile()) {
   let store = makeStore()
+  let knownKeys = new Set()
   let dirty = false
   let timer = null
   let chain = Promise.resolve(true)
 
   const loaded = loadCcrStoreFile(file).then((s) => {
+    knownKeys = new Set(s.entries.keys())
     // 加载期间引擎可能已经压了新块进空 store：以内存为准合并旧条目。
     if (store.entries.size === 0) store = s
     else {
@@ -145,7 +153,9 @@ export function createPersistentCcrStore(file = ccrStoreFile()) {
     if (!dirty) return chain
     dirty = false
     chain = chain.then(async () => {
-      const written = await writeStoreFile(file, store).catch(() => false)
+      const keys = new Set(store.entries.keys())
+      const written = await writeStoreFile(file, store, knownKeys).catch(() => false)
+      if (written) knownKeys = keys
       // A skipped write (lock busy) must not lose the block: keep it dirty and
       // schedule another attempt. Clearing `dirty` and forgetting is how a marker
       // stayed in the request while its original never reached disk.

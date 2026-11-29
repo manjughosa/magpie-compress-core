@@ -1,6 +1,6 @@
 {
   "name": "magpie-compress-core",
-  "version": "0.5.6",
+  "version": "0.5.7",
   "description": "magpie middleware: OmniRoute's context-compression engines, ported. 16 strategies, four presets, a usage panel.",
   "repository": {
     "type": "git",
@@ -23,6 +23,7 @@
     "ccr-store-file.js",
     "compress-core.middleware.js",
     "engines",
+    "!engines/**/*.bak*",
     "harness.js",
     "hash.js",
     "lab.js",
@@ -101,7 +102,7 @@
         "lastTurns": 0
       },
       "gatewayTimeoutMs": 4000,
-      "capture": true
+      "capture": false
     }
   },
   "scripts": {

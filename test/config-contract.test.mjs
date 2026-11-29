@@ -197,5 +197,6 @@ export function run() {
       DEFAULT_STRATEGIES[e.id] !== safe[e.id] || example[e.id] !== safe[e.id]
     ).map(e => e.id)
     check("C-14 运行时默认策略与 package 示例都等于 safe 档", mismatches.length === 0, mismatches.join(" | "))
+    check("C-15 保存出厂 options 不会开启完整对话采集", pkg.magpie.options.capture === false)
   }
 }

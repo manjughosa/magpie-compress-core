@@ -19,6 +19,7 @@ import { join } from "node:path"
 import { homedir } from "node:os"
 import { telemetryDir } from "./telemetry-store.js"
 import { publishPageScript } from "./page-publish.js"
+import { acquireLock, releaseLock } from "./lock-file.js"
 
 const FLUSH_MS = 30_000        // at most one write every half minute
 const KEEP_RECENT = 50
@@ -231,7 +232,13 @@ export async function flush(force = false) {
   let totalsBefore = totalsCleared
   let committed = false
   let next = null
+  let held = null
   try {
+    await mkdir(telemetryDir(), { recursive: true })
+    // Serialize the whole read/merge/write, including the shared temporary file.
+    // If busy, keep this process's delta untouched for its next flush.
+    held = await acquireLock(path)
+    if (!held) return
     let stored = null
     let unreadable = false
     try {
@@ -253,7 +260,6 @@ export async function flush(force = false) {
     summary = blank()
     capturesCleared = false
     totalsCleared = false
-    await mkdir(telemetryDir(), { recursive: true })
     await writeFile(tmp, JSON.stringify(next, null, 2) + "\n", "utf8")
     await rename(tmp, path)
     // On disk from here on. A failure after this point (the page publish) must not
@@ -268,6 +274,7 @@ export async function flush(force = false) {
       try { await unlink(tmp) } catch {}
     }
   } finally {
+    await releaseLock(held)
     inFlight = false
   }
   if (committed && next) {

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.7 — 2026-11-29
+
+- **Capture opt-in**: ship `capture: false` so saving the factory Options does not enable full-conversation snapshots. Both READMEs now describe the opt-in behavior; existing explicit capture settings are unchanged.
+- **Clean packaging**: exclude `engines/**/*.bak*` from npm files. A seeded package fixture verifies both plain and timestamped engine backups stay out while runtime modules still ship.
+- **Cross-process persistence**: keep another host's newly persisted CCR originals when merging under the file lock, while preserving local eviction of known entries. Stats now takes the same sidecar lock across read/merge/write, retaining pending increments when the lock is busy.
+- **Regression evidence**: register real child-process contention tests for lock ownership, timeout/retry, stale-lock recovery, concurrent CCR originals/counts, concurrent statistics, and idempotent follow-up writes. Added a contract check that shipped Options keep capture off.
+
 ## 0.5.6 — 2026-11-29
 
 - **CCR current input**: add `preserveCurrentTurn`, enabled by default. Content after the last assistant message is kept verbatim; with no assistant, all content is preserved. Set it to `false` to restore all-turn folding. Existing global preservation and size thresholds are unchanged. Protected content may fold once it becomes history, with a corresponding prompt-cache prefix change. This does not rewrite existing markers or protect the last assistant message itself. Thanks to aEgoist for the report and proposed guard (#5).

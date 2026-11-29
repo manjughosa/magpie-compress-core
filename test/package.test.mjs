@@ -7,6 +7,7 @@ import { check } from "./helpers.mjs"
 
 const root = fileURLToPath(new URL("../", import.meta.url))
 const generated = ["page/captures-index.js", "page/compress-stats.js", "page/compress-ccr-status.js", "page/captures/example.js"]
+const backups = ["engines/ccr/index.js.bak", "engines/ccr/index.js.bak.20261029-1351", "engines/session-dedup.js.bak", "engines/session-dedup.js.bak.20261029-task2"]
 export const name = "package"
 
 function packFiles(cwd, cache) {
@@ -43,11 +44,12 @@ export function run() {
   const fixture = join(temp, "fixture")
   mkdirSync(fixture)
   writeFileSync(join(fixture, "package.json"), JSON.stringify({ name: pkg.name, version: pkg.version, files: pkg.files }))
-  for (const file of [...generated, "page/app.js"]) {
+  for (const file of [...generated, ...backups, "engines/ccr/index.js", "page/app.js"]) {
     const target = join(fixture, file)
     mkdirSync(dirname(target), { recursive: true })
     writeFileSync(target, "// package fixture\n")
   }
   const packed = packFiles(fixture, cache)
   check("package: seeded runtime state is excluded while page scripts ship", generated.every(file => !packed.has(file)) && packed.has("page/app.js"))
+  check("package: seeded engine backups are excluded while runtime code ships", backups.every(file => !packed.has(file)) && packed.has("engines/ccr/index.js"))
 }
