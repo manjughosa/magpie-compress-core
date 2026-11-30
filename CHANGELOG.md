@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.11 — 2026-12-01
+
+- **Shared page controller**: extract the duplicated view/state/save/diff controller from `page/app.js` and `page/panel.js` into `page/shared.js`, keeping `app.js` and `panel.js` as thin entrypoints and updating `index.html`, `settings.html`, `usage.html`, and page regression tests.
+
 ## 0.5.10 — 2026-12-01
 
 - **Hot-path savings**: avoid unnecessary `clone(body)` in `guardPreservedSegments` when no segments are protected, and reuse `beforeSha256` as `afterSha256` on no-op requests where no strategy hit.

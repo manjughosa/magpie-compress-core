@@ -17,7 +17,7 @@ function element(tagName) {
 }
 
 export function run() {
-  for (const file of ["app.js", "panel.js"]) {
+  for (const file of ["shared.js"]) {
     const source = readFileSync(new URL(file, page), "utf8")
     // Exercise the private function without adding a production export for tests.
     const start = source.indexOf("  function diffStats(")
@@ -92,4 +92,15 @@ export function run() {
   const rowsList = groupedHost.children.filter(c => String(c.className).startsWith("row "))
   check("grouped rows: renders section headers per non-empty group", heads.length === 3 && rowsList.length === 3)
   check("grouped rows: preserves pipeline ordinal numbers", rowsList.map(r => r.children[0].textContent).join(",") === "01,02,03")
+
+  for (const [htmlFile, entry] of [["index.html", "app.js"], ["settings.html", "panel.js"], ["usage.html", "panel.js"]]) {
+    const html = readFileSync(new URL(htmlFile, page), "utf8")
+    const sharedPos = html.indexOf('<script src="shared.js"></script>')
+    const entryPos = html.indexOf(`<script src="${entry}"`)
+    check(`${htmlFile}: loads shared.js before ${entry}`, sharedPos >= 0 && entryPos > sharedPos)
+  }
+  for (const entry of ["app.js", "panel.js"]) {
+    const src = readFileSync(new URL(entry, page), "utf8")
+    check(`${entry}: delegates to CompressPage.mount`, src.includes("CompressPage.mount"))
+  }
 }

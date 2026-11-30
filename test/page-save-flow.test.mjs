@@ -161,6 +161,7 @@ function settleScripts(env) {
 
 async function boot(store, hooks = {}, file = "panel.js") {
   const env = makeEnv(store, hooks)
+  vm.runInContext(readPage("shared.js"), env.context, { filename: "shared.js" })
   vm.runInContext(readPage(file), env.context, { filename: file })
   await tick()
   await tick()
