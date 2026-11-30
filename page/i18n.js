@@ -127,6 +127,12 @@
     "引擎出错，已回退": "engine error, reverted",
     "再点一次确认": "Click again to confirm",
     "已提交，下一次本地请求时执行": "Submitted — runs on the next local request",
+    "待下个请求执行": "Waiting for next request",
+    "已提交清空会话：下次通过 Magpie 发送本地消息或请求时自动执行（约 5 秒内刷新列表）。": "Session clear queued — runs automatically on your next local request through Magpie (list refreshes within ~5s).",
+    "已提交清空日志：下次通过 Magpie 发送本地消息或请求时自动执行（约 5 秒内重置计数）。": "Log & counter clear queued — runs automatically on your next local request through Magpie (stats refresh within ~5s).",
+    "已提交清空会话与清空日志：下次通过 Magpie 发送本地消息或请求时自动执行（约 5 秒内刷新页面）。": "Session and log clear queued — both run automatically on your next local request through Magpie (page refreshes within ~5s).",
+    "历史会话已清空（若开启了对话快照，新请求会继续显示在这里）。": "Previous sessions cleared (new requests will still appear here if snapshot recording is enabled).",
+    "请求日志已清空，累计计数已重置。": "Request logs cleared and cumulative counters reset.",
     "已提交，下个请求执行": "Submitted — runs on the next request",
     "retrieve 工具已装好": "retrieve tool installed",
     "安装失败，点击重试": "Install failed — click to retry",
@@ -146,8 +152,8 @@
     "自定义策略": "Custom strategies",
     "查看压缩流水线": "View the compression pipeline",
     "实验室": "Lab",
-    "删掉已处理的会话快照（含对话原文），不可恢复": "Delete processed conversation snapshots (including the original text); this cannot be undone",
-    "删掉 requests.jsonl 的两代文件，并把累计计数归零": "Delete both generations of requests.jsonl and reset the cumulative counters",
+    "删掉已处理的会话快照（含对话原文），不可恢复；确认后需下一次经过 Magpie 的本地请求触发执行": "Delete processed conversation snapshots (including the original text); this cannot be undone. After confirmation, it runs on the next local request through Magpie",
+    "删掉 requests.jsonl 的两代文件并把累计计数归零；确认后需下一次经过 Magpie 的本地请求触发执行": "Delete both generations of requests.jsonl and reset cumulative counters. After confirmation, it runs on the next local request through Magpie",
     "粘贴一段对话或文本…": "Paste a conversation or some text…"
   }
 

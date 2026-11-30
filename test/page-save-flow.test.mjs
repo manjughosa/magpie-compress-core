@@ -8,7 +8,7 @@ import vm from "node:vm"
 import { check } from "./helpers.mjs"
 
 const here = dirname(fileURLToPath(import.meta.url))
-const panelSrc = readFileSync(join(here, "..", "page", "panel.js"), "utf8")
+const readPage = (file) => readFileSync(join(here, "..", "page", file), "utf8")
 
 function makeEl(tag) {
   const el = {
@@ -73,6 +73,16 @@ function makeEnv(store, hooks) {
     ccrSent: "已提交，下个请求执行",
     ccrDone: "retrieve 工具已装好",
     ccrFailed: "安装失败，点击重试",
+    clearConfirm: "再点一次确认",
+    clearSent: "已提交，下一次本地请求时执行",
+    clearCaptures: "清空会话",
+    clearTelemetry: "清空日志",
+    clearPending: "待下个请求执行",
+    clearQueuedCaptures: "已提交清空会话：下次通过 Magpie 发送本地消息或请求时自动执行（约 5 秒内刷新列表）。",
+    clearQueuedTelemetry: "已提交清空日志：下次通过 Magpie 发送本地消息或请求时自动执行（约 5 秒内重置计数）。",
+    clearQueuedBoth: "已提交清空会话与清空日志：下次通过 Magpie 发送本地消息或请求时自动执行（约 5 秒内刷新页面）。",
+    clearDoneCaptures: "历史会话已清空（若开启了对话快照，新请求会继续显示在这里）。",
+    clearDoneTelemetry: "请求日志已清空，累计计数已重置。",
   }
   const engineIds = ["lite", "session-dedup"]
   const view = {
@@ -132,16 +142,22 @@ function makeEnv(store, hooks) {
   context.CompressView = view
   context.CompressUI = ui
   vm.createContext(context)
-  return { context, byId, winListeners, intervals, store, writes, hooks }
+  return { context, doc, byId, winListeners, intervals, store, writes, hooks }
 }
 
 const tick = () => new Promise((r) => setTimeout(r, 10))
 
-async function boot(store, hooks = {}) {
+function settleScripts(env) {
+  const scripts = env.doc.body.children.splice(0)
+  for (const s of scripts) s.onload?.()
+}
+
+async function boot(store, hooks = {}, file = "panel.js") {
   const env = makeEnv(store, hooks)
-  vm.runInContext(panelSrc, env.context, { filename: "panel.js" })
+  vm.runInContext(readPage(file), env.context, { filename: file })
   await tick()
   await tick()
+  settleScripts(env)
   return env
 }
 
@@ -269,5 +285,65 @@ export async function run() {
     await tick(); await tick()
     const btn = env.byId.get("installCcr")
     check("S9 error 可重试", btn.disabled === false && btn.textContent === "安装失败，点击重试")
+  }
+
+  // S10 清空会话 / 清空日志按钮：两段确认、提交后进挂起态、就近提示下次本地请求执行，
+  // 并在脚本刷新后回到就绪态。同时覆盖 panel.js 与 app.js。
+  for (const file of ["panel.js", "app.js"]) {
+    const store = { value: { strategies: { lite: true }, budgetMs: 800 } }
+    const env = await boot(store, {}, file)
+    env.context.__COMPRESS_CAPTURES_INDEX__ = [{ id: "cap-1", at: "2026-12-01T00:00:00Z", before: 100, after: 80, saved: 20 }]
+    env.context.__COMPRESS_CORE_STATS__ = { at: "2026-12-01T00:00:00Z", requests: 5, beforeBytes: 100, afterBytes: 80, savedBytes: 20, savedTokens: 5 }
+    env.intervals.forEach((fn) => fn())
+    await tick()
+    settleScripts(env)
+
+    const capBtn = env.byId.get("clearCaptures")
+    const logBtn = env.byId.get("clearTelemetry")
+    const notice = env.byId.get("clearNotice")
+
+    // 第一次点击只进确认态，不写 options。
+    capBtn.click()
+    check(`${file} S10a 首次点击进确认态`, capBtn.classList.contains("armed") && capBtn.textContent === "再点一次确认" && !store.value.captureCommand)
+
+    // 第二次点击写入 captureCommand，按钮置灰进 pending，就近提示下次本地请求执行。
+    capBtn.click()
+    await tick(); await tick()
+    check(`${file} S10b 二次点击写入 captureCommand`, !!store.value.captureCommand && store.value.captureCommand.action === "clear" && store.value.budgetMs === 800)
+    check(`${file} S10b 清空会话按钮进待执行态`, capBtn.disabled === true && capBtn.classList.contains("pending") && capBtn.textContent === "待下个请求执行")
+    check(`${file} S10b 就近提示下次本地请求执行`, notice.hidden === false && notice.textContent.includes("下次通过 Magpie 发送本地消息或请求时自动执行"))
+
+    // 尚未有新请求时轮询重取：挂起态保持不变。
+    env.intervals.forEach((fn) => fn())
+    await tick()
+    settleScripts(env)
+    check(`${file} S10c 无新请求时保持待执行态`, capBtn.disabled === true && capBtn.classList.contains("pending"))
+
+    // 同时提交清空日志：合并提示。
+    logBtn.click()
+    logBtn.click()
+    await tick(); await tick()
+    check(`${file} S10d 写入 telemetryCommand 且合并提示`, !!store.value.telemetryCommand && logBtn.disabled === true && notice.textContent.includes("已提交清空会话与清空日志"))
+
+    // 模拟下一次本地请求执行后发布脚本更新：两个按钮恢复可点并提示完成。
+    env.context.__COMPRESS_CAPTURES_INDEX__ = []
+    env.context.__COMPRESS_CORE_STATS__ = { at: "2026-12-01T00:01:00Z", requests: 1, beforeBytes: 50, afterBytes: 50, savedBytes: 0, savedTokens: 0 }
+    env.intervals.forEach((fn) => fn())
+    await tick()
+    settleScripts(env)
+    check(`${file} S10e 脚本刷新后按钮恢复`, capBtn.disabled === false && !capBtn.classList.contains("pending") && capBtn.textContent === "清空会话" && logBtn.disabled === false && !logBtn.classList.contains("pending") && logBtn.textContent === "清空日志")
+    check(`${file} S10e 完成提示带 done 样式`, notice.hidden === false && notice.className.includes("done"))
+  }
+
+  // S11 清空命令写入失败时按钮恢复可点，并在就近提示错误态。
+  {
+    const store = { value: { strategies: { lite: true } } }
+    const env = await boot(store, { failNextSet: true }, "app.js")
+    const capBtn = env.byId.get("clearCaptures")
+    const notice = env.byId.get("clearNotice")
+    capBtn.click()
+    capBtn.click()
+    await tick(); await tick()
+    check("S11 写入失败恢复按钮并显示错误提示", capBtn.disabled === false && !capBtn.classList.contains("pending") && notice.hidden === false && notice.className.includes("err"))
   }
 }

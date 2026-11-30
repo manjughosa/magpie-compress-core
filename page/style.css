@@ -204,6 +204,27 @@ body.panel { padding: 0 16px 20px; }
 .section-head .section-title { margin: 0; }
 .section-actions { display: flex; gap: 6px; }
 .section-actions .save-btn { margin-left: 0; }
+.save-btn.armed { border-color: var(--red); color: var(--red); }
+.save-btn.pending { opacity: 0.72; border-color: var(--accent); color: var(--accent); }
+.clear-notice {
+  margin: 0 0 10px;
+  padding: 8px 12px;
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--line));
+  border-radius: var(--radius-md);
+  background: var(--accent-soft);
+  color: var(--fg);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.clear-notice.done {
+  border-color: color-mix(in srgb, var(--green) 40%, var(--line));
+  background: color-mix(in srgb, var(--green) 10%, transparent);
+}
+.clear-notice.err {
+  border-color: color-mix(in srgb, var(--red) 40%, var(--line));
+  background: color-mix(in srgb, var(--red) 10%, transparent);
+  color: var(--red);
+}
 
 .session-list {
   background: var(--card);

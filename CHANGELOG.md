@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.9 — 2026-12-01
+
+- **Clear buttons UX**: after two-step confirmation, `#clearCaptures` and `#clearTelemetry` now enter a disabled pending state ("Waiting for next request" / "待下个请求执行") and show an inline status banner (`#clearNotice`) above the session list explaining that execution runs on the next local request through Magpie and clears once published stats/captures update. Added regression tests covering both `page/app.js` and `page/panel.js`.
+
 ## 0.5.8 — 2026-11-30
 
 - **CCR protocol instruction idempotency**: check `body.systemInstruction.parts` (Gemini) and `{ type: "text", text }` blocks in array `body.system` (Anthropic) before injecting `[CCR protocol]`, preventing duplicate protocol instructions on re-entry. Added regression tests and refreshed `page/lab-engine.bundle.js`.

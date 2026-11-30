@@ -25,6 +25,8 @@
   var KEEP_CAPTURES = 50
   var pendingPatch = null
   var ccrPending = null
+  var clearPending = { captureCommand: null, telemetryCommand: null }
+  var clearNotice = { kind: "", tone: "" }
   var timer = 0
   var writeAt = 0
   var lastStats = ""
@@ -215,6 +217,7 @@
     state.preset = state.pinned || V.presetOf(all)
     paintPresets()
     paintCcrBtn()
+    paintClearControls()
     // The Usage panel is this file too: it declares #meter and nothing painted it,
     // so that tab stayed blank while the numbers were already published. A panel
     // without a #meter (the settings one) returns at once.
@@ -384,13 +387,48 @@
     } catch { return "" }
   }
 
+  function capturesSignature() {
+    try { return JSON.stringify(globalThis.__COMPRESS_CAPTURES_INDEX__ || null) } catch { return "" }
+  }
+
+  function statsSignature() {
+    try { return JSON.stringify(globalThis.__COMPRESS_CORE_STATS__ || null) } catch { return "" }
+  }
+
+  function reconcileClearPending() {
+    var resolved = false
+    if (clearPending.captureCommand) {
+      if (capturesSignature() !== clearPending.captureCommand.capSig || statsSignature() !== clearPending.captureCommand.statsSig) {
+        clearPending.captureCommand = null
+        clearNotice = clearPending.telemetryCommand
+          ? { kind: "queued-telemetry", tone: "" }
+          : { kind: "done-capture", tone: "done" }
+        resolved = true
+      }
+    }
+    if (clearPending.telemetryCommand) {
+      if (statsSignature() !== clearPending.telemetryCommand.statsSig) {
+        clearPending.telemetryCommand = null
+        clearNotice = clearPending.captureCommand
+          ? { kind: "queued-capture", tone: "" }
+          : { kind: "done-telemetry", tone: "done" }
+        resolved = true
+      }
+    }
+    return resolved
+  }
+
   function loadPublished() {
     var left = wheel.length
     var settle = function () {
       left -= 1
       if (left > 0) return
+      var resolved = reconcileClearPending()
       var now = dataSignature()
-      if (now === lastData) return
+      if (now === lastData) {
+        if (resolved) paintClearControls()
+        return
+      }
       lastData = now
       safePaint()
     }
@@ -853,25 +891,70 @@
   // 页面沙箱删不了文件（connect-src 'none'、没有 fs），只能把命令写进 options，
   // 下一次本地请求时由 hooks host 执行。两段式确认：三秒内再点一次才下单。
   var armed = {}
-  function armConfirm(btn, run) {
-    if (!btn) return
-    if (!btn.getAttribute("data-label")) btn.setAttribute("data-label", btn.textContent)
-    var label = btn.getAttribute("data-label")
+  var CLEAR_ITEMS = [
+    { id: "clearCaptures", key: "captureCommand", textKey: "clearCaptures", fallback: "清空会话" },
+    { id: "clearTelemetry", key: "telemetryCommand", textKey: "clearTelemetry", fallback: "清空日志" },
+  ]
+
+  function clearNoticeText(kind) {
+    if (kind === "queued-both") return T.clearQueuedBoth || "已提交清空会话与清空日志：下次通过 Magpie 发送本地消息或请求时自动执行（约 5 秒内刷新页面）。"
+    if (kind === "queued-capture") return T.clearQueuedCaptures || "已提交清空会话：下次通过 Magpie 发送本地消息或请求时自动执行（约 5 秒内刷新列表）。"
+    if (kind === "queued-telemetry") return T.clearQueuedTelemetry || "已提交清空日志：下次通过 Magpie 发送本地消息或请求时自动执行（约 5 秒内重置计数）。"
+    if (kind === "done-capture") return T.clearDoneCaptures || "历史会话已清空（若开启了对话快照，新请求会继续显示在这里）。"
+    if (kind === "done-telemetry") return T.clearDoneTelemetry || "请求日志已清空，累计计数已重置。"
+    if (kind === "err") return T.failedWrite || "保存失败"
+    return ""
+  }
+
+  function paintClearControls() {
+    CLEAR_ITEMS.forEach(function (item) {
+      var btn = $(item.id)
+      if (!btn) return
+      if (clearPending[item.key]) {
+        btn.disabled = true
+        btn.classList.remove("armed")
+        btn.classList.add("pending")
+        btn.textContent = T.clearPending || "待下个请求执行"
+      } else if (armed[btn.id]) {
+        btn.disabled = false
+        btn.classList.remove("pending")
+        btn.classList.add("armed")
+        btn.textContent = T.clearConfirm || "再点一次确认"
+      } else {
+        btn.disabled = false
+        btn.classList.remove("armed")
+        btn.classList.remove("pending")
+        btn.textContent = T[item.textKey] || item.fallback
+      }
+    })
+    var notice = $("clearNotice")
+    if (notice) {
+      var msg = clearNoticeText(clearNotice.kind)
+      notice.textContent = msg
+      notice.className = "clear-notice" + (clearNotice.tone ? " " + clearNotice.tone : "")
+      notice.hidden = !msg
+    }
+  }
+
+  function armConfirm(btn, key, run) {
+    if (!btn || clearPending[key]) return
     if (armed[btn.id]) {
       clearTimeout(armed[btn.id])
       delete armed[btn.id]
-      btn.textContent = label
+      btn.classList.remove("armed")
       run()
       return
     }
-    btn.textContent = T.clearConfirm || "再点一次确认"
     armed[btn.id] = setTimeout(function () {
       delete armed[btn.id]
-      btn.textContent = label
+      paintClearControls()
     }, 3000)
+    paintClearControls()
   }
 
-  function sendClearCommand(key, id) {
+  function sendClearCommand(key, btnId, id) {
+    var btn = $(btnId)
+    if (btn) btn.disabled = true
     return magpie.options
       .get()
       .then(function (fresh) {
@@ -881,9 +964,20 @@
         return magpie.options.set(next)
       })
       .then(function () {
+        clearPending[key] = { id: id, capSig: capturesSignature(), statsSig: statsSignature() }
+        clearNotice = {
+          kind: (clearPending.captureCommand && clearPending.telemetryCommand)
+            ? "queued-both"
+            : (key === "captureCommand" ? "queued-capture" : "queued-telemetry"),
+          tone: "",
+        }
+        paintClearControls()
         setMessage(T.clearSent || "已提交，下一次本地请求时执行")
       })
       .catch(function () {
+        clearPending[key] = null
+        clearNotice = { kind: "err", tone: "err" }
+        paintClearControls()
         setMessage(T.failedWrite, "err")
       })
   }
@@ -892,15 +986,15 @@
     var capBtn = $("clearCaptures")
     if (capBtn)
       capBtn.addEventListener("click", function () {
-        armConfirm(capBtn, function () {
-          sendClearCommand("captureCommand", "capture-" + Date.now() + "-" + Math.random().toString(16).slice(2, 8))
+        armConfirm(capBtn, "captureCommand", function () {
+          sendClearCommand("captureCommand", "clearCaptures", "capture-" + Date.now() + "-" + Math.random().toString(16).slice(2, 8))
         })
       })
     var logBtn = $("clearTelemetry")
     if (logBtn)
       logBtn.addEventListener("click", function () {
-        armConfirm(logBtn, function () {
-          sendClearCommand("telemetryCommand", "telemetry-" + Date.now() + "-" + Math.random().toString(16).slice(2, 8))
+        armConfirm(logBtn, "telemetryCommand", function () {
+          sendClearCommand("telemetryCommand", "clearTelemetry", "telemetry-" + Date.now() + "-" + Math.random().toString(16).slice(2, 8))
         })
       })
   }
