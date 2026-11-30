@@ -252,6 +252,8 @@ body.panel { padding: 0 16px 20px; }
 
 .session-row:last-child { border-bottom: 0; }
 .session-row:hover { background: var(--pill); }
+.session-row.is-summary { cursor: default; }
+.session-row.is-summary:hover { background: transparent; }
 .session-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 
 .session-info {
@@ -1056,6 +1058,42 @@ select:focus { border-color: var(--accent); }
 .message { margin: 12px 0 0; font-size: 11.5px; color: var(--muted); }
 .message.warn { color: #a05a00; }
 .message.err { color: var(--red); }
+.ccr-status-bar { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 0; }
+.ccr-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--pill);
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.5;
+}
+.ccr-pill.ok {
+  border-color: color-mix(in srgb, var(--green) 35%, var(--line));
+  background: color-mix(in srgb, var(--green) 10%, transparent);
+  color: var(--green);
+}
+.ccr-pill.warn {
+  border-color: color-mix(in srgb, var(--red) 35%, var(--line));
+  background: color-mix(in srgb, var(--red) 10%, transparent);
+  color: var(--red);
+}
+.group-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  padding: 10px 14px 6px;
+  background: color-mix(in srgb, var(--fg) 3%, transparent);
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+}
+.group-head:first-child { border-top: 0; }
+.group-title { font-size: 11.5px; font-weight: 600; color: var(--fg); }
+.group-count { font-size: 11px; color: var(--muted); font-family: var(--code); }
+.group-hint { font-size: 11px; color: var(--muted); }
 .empty { margin: 12px 0; font-size: 12px; color: var(--muted); }
 .muted { color: var(--muted); }
 .mono { font-family: var(--code); font-size: 10.5px; }

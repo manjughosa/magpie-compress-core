@@ -23,6 +23,7 @@ import { acquireLock, releaseLock } from "./lock-file.js"
 
 const FLUSH_MS = 30_000        // at most one write every half minute
 const KEEP_RECENT = 50
+const PAGE_RECENT_MAX = 15
 const MAX_BYTES = 4_000_000    // refuse to parse an implausibly large file
 
 export function configDir() {
@@ -48,6 +49,7 @@ function blank() {
     captures: [],
     lab: null,
     labBusy: null,
+    ccr: null,
     capture: { count: 0, dropped: 0 },
   }
 }
@@ -73,6 +75,7 @@ export function clearTotals() {
   summary.failOpen = 0
   summary.strategies = {}
   summary.recent = []
+  summary.ccr = null
   totalsCleared = true
 }
 
@@ -120,7 +123,7 @@ function merge(base, delta) {
   // A totals clear wins over whatever is on disk, but only for the counters:
   // the capture list and the lab slot belong to other writers.
   const b = totalsCleared
-    ? { ...stored, requests: 0, beforeBytes: 0, afterBytes: 0, savedBytes: 0, savedTokens: 0, failOpen: 0, strategies: {}, recent: [] }
+    ? { ...stored, requests: 0, beforeBytes: 0, afterBytes: 0, savedBytes: 0, savedTokens: 0, failOpen: 0, strategies: {}, recent: [], ccr: null }
     : stored
   const d = delta && typeof delta === "object" ? delta : blank()
   const captures = capturesCleared
@@ -139,17 +142,28 @@ function merge(base, delta) {
     captures,
     lab: d.lab != null ? d.lab : b.lab != null ? b.lab : null,
     labBusy: d.labBusy != null ? d.labBusy : b.labBusy != null ? b.labBusy : null,
+    ccr: d.ccr != null ? d.ccr : b.ccr != null ? b.ccr : null,
     capture: b.capture || d.capture || { count: 0, dropped: 0 },
   }
 }
 
 // What the panel draws with, and nothing more: `page/view.js`'s meter reads the
-// totals and the newest request, its cards read each strategy's runs and bytes.
-// `recent` is cut to that one row, since the meter is its only reader; the request
-// text never enters this file.
+// totals and up to PAGE_RECENT_MAX text-free recent summaries (used when capture
+// is off), its cards read each strategy's runs and bytes, and the status bar reads
+// read-only CCR gate/store metadata. Request text never enters this file.
 function pageSummary(s) {
   const c = s && typeof s === "object" ? s : blank()
-  const recent = Array.isArray(c.recent) ? c.recent.slice(0, 1) : []
+  const recent = Array.isArray(c.recent) ? c.recent.slice(0, PAGE_RECENT_MAX) : []
+  const ccr = c.ccr && typeof c.ccr === "object"
+    ? {
+        mode: typeof c.ccr.mode === "string" ? c.ccr.mode : null,
+        reason: typeof c.ccr.reason === "string" ? c.ccr.reason : null,
+        status: typeof c.ccr.status === "string" ? c.ccr.status : null,
+        storeEntries: num(c.ccr.storeEntries),
+        storeBytes: num(c.ccr.storeBytes),
+        at: typeof c.ccr.at === "string" ? c.ccr.at : null,
+      }
+    : null
   return {
     at: c.at || null,
     requests: num(c.requests),
@@ -160,6 +174,7 @@ function pageSummary(s) {
     failOpen: num(c.failOpen),
     strategies: mergeStrategies(c.strategies, {}),
     recent,
+    ccr,
   }
 }
 
@@ -173,7 +188,7 @@ export function clearCaptureIndex() {
 // A test run must never touch the real files.
 const off = () => process.env.COMPRESS_CORE_NO_STATS === "1"
 
-export function record(event) {
+export function record(event, ccrMeta) {
   if (off() || !event || typeof event !== "object") return
   const before = Number(event.beforeBytes) || 0
   const after = Number(event.afterBytes) || 0
@@ -189,12 +204,16 @@ export function record(event) {
   )
   if (event.failOpen) summary.failOpen += 1
 
+  const hits = []
+  let skipReason = null
   for (const s of event.strategies || []) {
     if (!s || typeof s.id !== "string") continue
     const slot = summary.strategies[s.id] || (summary.strategies[s.id] = { runs: 0, savedBytes: 0 })
     const removed = Math.max(0, Number(s.savedBytes) || 0)
     if (s.enabled === true && removed > 0) slot.runs += 1
     slot.savedBytes += removed
+    if (s.status === "hit") hits.push(s.id)
+    else if (s.id === "ccr" && s.enabled === true && s.reason === "no_retrieve_tool") skipReason = "no_retrieve_tool"
   }
 
   summary.recent.unshift({
@@ -207,8 +226,21 @@ export function record(event) {
     savedBytes: saved,
     totalMs: Number(event.totalMs) || 0,
     failOpen: event.failOpen ? 1 : 0,
+    hits,
+    skipReason,
   })
   if (summary.recent.length > KEEP_RECENT) summary.recent.length = KEEP_RECENT
+
+  if (ccrMeta && typeof ccrMeta === "object") {
+    summary.ccr = {
+      mode: typeof ccrMeta.mode === "string" ? ccrMeta.mode : null,
+      reason: typeof ccrMeta.reason === "string" ? ccrMeta.reason : null,
+      status: typeof ccrMeta.status === "string" ? ccrMeta.status : null,
+      storeEntries: num(ccrMeta.storeEntries),
+      storeBytes: num(ccrMeta.storeBytes),
+      at: typeof event.ts === "string" ? event.ts : new Date().toISOString(),
+    }
+  }
 
   if (Date.now() - lastFlushAt >= FLUSH_MS) void flush()
 }

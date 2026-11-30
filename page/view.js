@@ -106,6 +106,26 @@
       clearQueuedBoth: "Session and log clear queued — both run automatically on your next local request through Magpie (page refreshes within ~5s).",
       clearDoneCaptures: "Previous sessions cleared (new requests will still appear here if snapshot recording is enabled).",
       clearDoneTelemetry: "Request logs cleared and cumulative counters reset.",
+      groups: {
+        lossless: "Lossless (safe default)",
+        tools: "Tool & structured output",
+        lossy: "Lossy prose compression",
+        experimental: "Experimental & optional",
+      },
+      groupHints: {
+        lossless: "No wording lost; safe to keep enabled.",
+        tools: "Targets command logs, JSON tables, CSV/YAML, and file reads.",
+        lossy: "Higher savings with wording changes; enable as needed.",
+        experimental: "Requires extra setup, specific routes, or optional models.",
+      },
+      ccrGateReady: "CCR gate ready ({mode})",
+      ccrGateMissing: "CCR: retrieve tool not detected",
+      ccrGateDisabled: "CCR disabled",
+      ccrStoreStats: "CCR store: {n} blocks · {size} (read-only)",
+      recentSummaryHintOff: "Snapshot recording is off — showing the latest {n} text-free request summaries (no private content). Enable “Record full snapshots” in Custom strategies → Advanced to inspect text diffs.",
+      recentSummaryHintOn: "No full snapshots yet — showing the latest {n} text-free request summaries; the next request through the gateway will create a full snapshot.",
+      summaryOnlyTag: "summary",
+      noHitTag: "no hit",
       justNow: "just now",
       minutesAgo: "{n}m ago",
       hoursAgo: "{n}h ago",
@@ -210,6 +230,26 @@
       clearQueuedBoth: "已提交清空会话与清空日志：下次通过 Magpie 发送本地消息或请求时自动执行（约 5 秒内刷新页面）。",
       clearDoneCaptures: "历史会话已清空（若开启了对话快照，新请求会继续显示在这里）。",
       clearDoneTelemetry: "请求日志已清空，累计计数已重置。",
+      groups: {
+        lossless: "无损常开（推荐）",
+        tools: "工具输出与结构化专项",
+        lossy: "有损散文压缩（按需）",
+        experimental: "实验性与可选依赖",
+      },
+      groupHints: {
+        lossless: "不改语义不丢词，可放心常开。",
+        tools: "专门压缩命令输出、JSON 表格、CSV/YAML 与重复读文件。",
+        lossy: "压缩率更高但会改写措辞，按场景启用。",
+        experimental: "依赖特定模型、后端配置或额外依赖包。",
+      },
+      ccrGateReady: "CCR 门控就绪（{mode}）",
+      ccrGateMissing: "CCR：未检测到取回工具",
+      ccrGateDisabled: "CCR 未启用",
+      ccrStoreStats: "CCR 原文存储：{n} 块 · {size}（只读统计，不含在清空会话内）",
+      recentSummaryHintOff: "未开启对话快照：以下为最近 {n} 条无正文摘要（不含隐私文本）。到「自定义策略 → 高级设置」开启完整对话快照后可点开看原文差异。",
+      recentSummaryHintOn: "暂无完整快照，以下为最近 {n} 条无正文摘要；下一条经过网关的请求会生成可对比的完整快照。",
+      summaryOnlyTag: "摘要",
+      noHitTag: "未命中",
       justNow: "刚刚",
       minutesAgo: "{n} 分钟前",
       hoursAgo: "{n} 小时前",
@@ -487,6 +527,13 @@
     return m[e.cacheImpact] || e.cacheImpact || "—"
   }
 
+  function groupFor(e) {
+    if (e.available === false || e.id === "omniglyph" || e.id === "llm") return "experimental"
+    if (e.id === "rtk" || e.id === "codex-responses" || e.id === "headroom" || e.id === "leanctx-structured" || e.id === "read-lifecycle") return "tools"
+    if (!e.lossy) return "lossless"
+    return "lossy"
+  }
+
   function cards(strategies, stats, lang) {
     var t = text(lang)
     var s = stats || {}
@@ -542,6 +589,7 @@
           tierPct: typeof e.tierPct === "number" ? e.tierPct : null,
           tierN: typeof e.tierN === "number" ? e.tierN : null,
           note: isEn ? (NOTE_EN[e.id] || e.note || "") : (e.note || ""),
+          group: groupFor(e),
           fields: fields,
         }
       })

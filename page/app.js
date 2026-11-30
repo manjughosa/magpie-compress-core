@@ -217,6 +217,7 @@
     paintPresets()
     paintCcrBtn()
     paintClearControls()
+    paintCcrStatusBar()
     paintMeter()
     paintPipeline()
     paintRows()
@@ -302,6 +303,7 @@
       T: T,
       open: state.open,
       config: configMap(),
+      grouped: true,
       onToggle: toggleOpen,
       onSwitch: function (id, next) {
         var all = strategies()
@@ -447,6 +449,38 @@
     return (before - (Number(cap.after) || 0)) / before
   }
 
+  function paintCcrStatusBar() {
+    var bar = $("ccrStatusBar")
+    if (!bar) return
+    U.clear(bar)
+    var s = statsSummary()
+    var ccr = s && s.ccr
+    if (!ccr || typeof ccr !== "object") {
+      bar.hidden = true
+      return
+    }
+    var count = 0
+    if (ccr.status === "disabled") {
+      bar.append(U.el("span", "ccr-pill muted", T.ccrGateDisabled || "CCR 未启用"))
+      count++
+    } else if (ccr.reason === "no_retrieve_tool" || ccr.mode === "none") {
+      bar.append(U.el("span", "ccr-pill warn", T.ccrGateMissing || "CCR：未检测到取回工具"))
+      count++
+    } else if (ccr.mode) {
+      bar.append(U.el("span", "ccr-pill ok", (T.ccrGateReady || "CCR 门控就绪（{mode}）").replace("{mode}", ccr.mode)))
+      count++
+    }
+    var entries = Number(ccr.storeEntries) || 0
+    var bytes = Number(ccr.storeBytes) || 0
+    if (entries > 0 || bytes > 0) {
+      bar.append(U.el("span", "ccr-pill muted", (T.ccrStoreStats || "CCR 原文存储：{n} 块 · {size}（只读统计，不含在清空会话内）")
+        .replace("{n}", String(entries))
+        .replace("{size}", fmtBytes(bytes))))
+      count++
+    }
+    bar.hidden = count === 0
+  }
+
   function paintSessions() {
     var host = $("sessionList")
     var hint = $("sessionHint")
@@ -458,7 +492,69 @@
     U.clear(host)
 
     if (!captures.length) {
-      if (hint) hint.textContent = options.capture === false
+      var recentList = (statsSummary() && Array.isArray(statsSummary().recent)) ? statsSummary().recent : []
+      if (recentList.length) {
+        if (hint) hint.textContent = (options.capture === true
+          ? (T.recentSummaryHintOn || "暂无完整快照，以下为最近 {n} 条无正文摘要；下一条经过网关的请求会生成可对比的完整快照。")
+          : (T.recentSummaryHintOff || "未开启对话快照：以下为最近 {n} 条无正文摘要（不含隐私文本）。到「自定义策略 → 高级设置」开启完整对话快照后可点开看原文差异。")
+        ).replace("{n}", String(recentList.length))
+        recentList.forEach(function (item) {
+          var before = Number(item.beforeBytes) || 0
+          var after = Number(item.afterBytes) || 0
+          var rate = before ? (before - after) / before : 0
+          var row = document.createElement("div")
+          row.className = "session-row is-summary"
+
+          var info = document.createElement("div")
+          info.className = "session-info"
+          var preview = document.createElement("div")
+          preview.className = "session-preview"
+          preview.textContent = item.model || "(未知模型)"
+          var metaRow = document.createElement("div")
+          metaRow.className = "session-meta"
+          var timeSpan = document.createElement("span")
+          timeSpan.textContent = fmtTime(item.ts)
+          var protoSpan = document.createElement("span")
+          protoSpan.textContent = item.protocol || "chat"
+          metaRow.append(timeSpan, protoSpan)
+          if (item.agent) {
+            var agentSpan = document.createElement("span")
+            agentSpan.className = "session-agent"
+            agentSpan.textContent = item.agent
+            metaRow.append(agentSpan)
+          }
+          info.append(preview, metaRow)
+
+          var tags = document.createElement("div")
+          tags.className = "session-strategies"
+          var hits = Array.isArray(item.hits) ? item.hits : []
+          if (hits.length) {
+            hits.slice(0, 3).forEach(function (id) {
+              var t = document.createElement("span")
+              t.className = "strategy-tag"
+              t.textContent = id
+              tags.append(t)
+            })
+          } else {
+            var miss = document.createElement("span")
+            miss.className = "strategy-tag"
+            miss.textContent = item.skipReason === "no_retrieve_tool" ? "no_retrieve_tool" : (T.noHitTag || "未命中")
+            tags.append(miss)
+          }
+
+          var size = document.createElement("span")
+          size.className = "session-size"
+          size.textContent = fmtBytes(before) + " → " + fmtBytes(after)
+          var rateEl = document.createElement("span")
+          rateEl.className = "session-rate " + (rate > 0 ? "good" : rate < 0 ? "bad" : "")
+          rateEl.textContent = fmtRate(rate)
+
+          row.append(info, tags, size, rateEl)
+          host.append(row)
+        })
+        return
+      }
+      if (hint) hint.textContent = options.capture !== true
         ? pick("暂无记录。打开下面的「记录完整快照」后，每条经过网关的请求都会在这里留一条。", "No records yet. Turn on “Record full snapshots” below and every request through the gateway will leave a row here.")
         : pick("暂无记录。记录已打开，下一条经过网关的请求就会出现在这里，保留最新 " + KEEP_CAPTURES + " 条。", "No records yet. Recording is on; the next request through the gateway appears here. The newest " + KEEP_CAPTURES + " are kept.")
       return

@@ -66,9 +66,10 @@ export async function onRequest(body, ctx) {
     const working = clone(body)
     const ccr = ccrStoreHandle()
     await ccr.ready
+    const runState = {}
     const record = strategyEnabled(engineModule("llm"), options)
-      ? await runPipelineAsync(working, { ...ctx, state: {}, ccrStore: ccr.get(), persistCcrStore: ccr.persist, isNonDurableCcrEntry }, options, before)
-      : runPipeline(working, { ...ctx, state: {}, ccrStore: ccr.get(), persistCcrStore: ccr.persist, isNonDurableCcrEntry }, options, before)
+      ? await runPipelineAsync(working, { ...ctx, state: runState, ccrStore: ccr.get(), persistCcrStore: ccr.persist, isNonDurableCcrEntry }, options, before)
+      : runPipeline(working, { ...ctx, state: runState, ccrStore: ccr.get(), persistCcrStore: ccr.persist, isNonDurableCcrEntry }, options, before)
     if (record.strategies.some((s) => s.id === "ccr" && s.status === "hit") && !(await ccr.flushNow())) {
       throw new Error("ccr_persist_failed")
     }
@@ -76,12 +77,24 @@ export async function onRequest(body, ctx) {
     record.type = "request"
     record.session = record.session ? `sha256:${hash(record.session)}` : ""
     record.beforeSha256 = createHash("sha256").update(JSON.stringify(before)).digest("hex")
-    record.afterSha256 = createHash("sha256").update(JSON.stringify(working)).digest("hex")
+    const anyHit = Array.isArray(record.strategies) && record.strategies.some((s) => s.status === "hit")
+    record.afterSha256 = (!anyHit && record.savedBytes === 0)
+      ? record.beforeSha256
+      : createHash("sha256").update(JSON.stringify(working)).digest("hex")
     record.samples = samplePairs(before, working, ctx.protocol)
     // telemetry.enabled=false stops recording; compression itself keeps running.
     if (options.telemetry?.enabled !== false) await persist(record)
     // Keep the page's numbers current; a failure here never reaches the caller.
-    recordCompression(record)
+    const ccrRow = Array.isArray(record.strategies) ? record.strategies.find((s) => s.id === "ccr") : null
+    const ccrStoreObj = ccr.get()
+    const ccrMeta = {
+      mode: typeof runState.ccrRetrievalMode === "string" ? runState.ccrRetrievalMode : null,
+      reason: ccrRow && typeof ccrRow.reason === "string" ? ccrRow.reason : null,
+      status: ccrRow && typeof ccrRow.status === "string" ? ccrRow.status : null,
+      storeEntries: ccrStoreObj && ccrStoreObj.entries ? ccrStoreObj.entries.size : 0,
+      storeBytes: Number(ccrStoreObj?.totalBytes) || 0,
+    }
+    recordCompression(record, ccrMeta)
     // Capture writes the whole conversation to disk and publishes its index into
     // the package's page/ folder, so it is OPT-IN: only an explicit true turns it
     // on. This cannot be `!== false`, because magpie never applies package.json's

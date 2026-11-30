@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.10 — 2026-12-01
+
+- **Hot-path savings**: avoid unnecessary `clone(body)` in `guardPreservedSegments` when no segments are protected, and reuse `beforeSha256` as `afterSha256` on no-op requests where no strategy hit.
+- **Text-free visibility & CCR status**: publish up to 15 text-free recent request summaries and read-only CCR gate/store metadata (`mode`, `storeEntries`, `storeBytes`) in `compress-stats.js`. When full snapshots are off/empty, the panel now shows the text-free summary rows and a compact `#ccrStatusBar`.
+- **Strategy grouping**: group the 16 strategies in Custom Strategies into Lossless, Tool & structured output, Lossy prose compression, and Experimental & optional sections while preserving pipeline execution order numbers.
+
 ## 0.5.9 — 2026-12-01
 
 - **Clear buttons UX**: after two-step confirmation, `#clearCaptures` and `#clearTelemetry` now enter a disabled pending state ("Waiting for next request" / "待下个请求执行") and show an inline status banner (`#clearNotice`) above the session list explaining that execution runs on the next local request through Magpie and clears once published stats/captures update. Added regression tests covering both `page/app.js` and `page/panel.js`.

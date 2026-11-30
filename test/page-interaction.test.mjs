@@ -75,4 +75,21 @@ export function run() {
     row.listeners.keydown({ key, target: row, preventDefault() { prevented = true } })
     check(`row ${JSON.stringify(key)}: keyboard still expands details`, prevented && toggles === beforeRow + 1)
   }
+
+  // Grouped custom view emits .group-head headers while preserving pipeline order numbers.
+  const groupedHost = element("div")
+  const sampleCards = [
+    { id: "lite", on: true, label: "Lite", why: "Cleanup", badge: "Lossless", description: "Cleanup", group: "lossless" },
+    { id: "rtk", on: false, label: "RTK", why: "Tools", badge: "Lossless", description: "Tools", group: "tools" },
+    { id: "caveman", on: false, label: "Caveman", why: "Prose", badge: "Lossy", description: "Prose", group: "lossy" },
+  ]
+  sandbox.CompressUI.rows(groupedHost, sampleCards, {
+    open: {}, config: {}, grouped: true,
+    T: { groups: { lossless: "无损常开", tools: "工具输出", lossy: "有损" }, groupHints: { lossless: "安全" } },
+    onToggle() {}, onSwitch() {}, onField() {},
+  })
+  const heads = groupedHost.children.filter(c => c.className === "group-head")
+  const rowsList = groupedHost.children.filter(c => String(c.className).startsWith("row "))
+  check("grouped rows: renders section headers per non-empty group", heads.length === 3 && rowsList.length === 3)
+  check("grouped rows: preserves pipeline ordinal numbers", rowsList.map(r => r.children[0].textContent).join(",") === "01,02,03")
 }

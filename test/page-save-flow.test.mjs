@@ -83,6 +83,13 @@ function makeEnv(store, hooks) {
     clearQueuedBoth: "已提交清空会话与清空日志：下次通过 Magpie 发送本地消息或请求时自动执行（约 5 秒内刷新页面）。",
     clearDoneCaptures: "历史会话已清空（若开启了对话快照，新请求会继续显示在这里）。",
     clearDoneTelemetry: "请求日志已清空，累计计数已重置。",
+    ccrGateReady: "CCR 门控就绪（{mode}）",
+    ccrGateMissing: "CCR：未检测到取回工具",
+    ccrGateDisabled: "CCR 未启用",
+    ccrStoreStats: "CCR 原文存储：{n} 块 · {size}（只读统计，不含在清空会话内）",
+    recentSummaryHintOff: "未开启对话快照：以下为最近 {n} 条无正文摘要（不含隐私文本）。",
+    recentSummaryHintOn: "暂无完整快照，以下为最近 {n} 条无正文摘要。",
+    noHitTag: "未命中",
   }
   const engineIds = ["lite", "session-dedup"]
   const view = {
@@ -345,5 +352,31 @@ export async function run() {
     capBtn.click()
     await tick(); await tick()
     check("S11 写入失败恢复按钮并显示错误提示", capBtn.disabled === false && !capBtn.classList.contains("pending") && notice.hidden === false && notice.className.includes("err"))
+  }
+
+  // S12 capture 关闭且无快照时展示无正文最近请求摘要与 CCR 只读状态栏。
+  for (const file of ["panel.js", "app.js"]) {
+    const store = { value: { strategies: { lite: true }, capture: false } }
+    const env = await boot(store, {}, file)
+    env.context.__COMPRESS_CAPTURES_INDEX__ = []
+    env.context.__COMPRESS_CORE_STATS__ = {
+      at: "2026-12-01T00:05:00Z",
+      requests: 3,
+      beforeBytes: 2048,
+      afterBytes: 1024,
+      savedBytes: 1024,
+      savedTokens: 256,
+      recent: [
+        { ts: "2026-12-01T00:05:00Z", model: "test-model", agent: "claude", protocol: "anthropic", beforeBytes: 2048, afterBytes: 1024, savedBytes: 1024, hits: ["lite"] },
+      ],
+      ccr: { mode: "deferred", reason: null, status: "hit", storeEntries: 4, storeBytes: 8192 },
+    }
+    env.intervals.forEach((fn) => fn())
+    await tick()
+    settleScripts(env)
+    const list = env.byId.get("sessionList")
+    const bar = env.byId.get("ccrStatusBar")
+    check(`${file} S12 无快照时渲染无正文摘要行`, list.children.length === 1 && list.children[0].className === "session-row is-summary")
+    check(`${file} S12 CCR 状态栏展示门控与只读存储`, bar.hidden === false && bar.children.length === 2 && bar.children[0].textContent.includes("deferred") && bar.children[1].textContent.includes("4 块"))
   }
 }

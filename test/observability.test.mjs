@@ -285,4 +285,24 @@ export async function run() {
     assert.equal(listed.length, 1, "explicit capture:true must still record")
     check("OBS-15 显式 capture:true 时照常落盘（修默认没修坏功能）", true)
   }
+  // OBS-16: no-op request reuses beforeSha256 and records non-private CCR status/store counts.
+  {
+    const dir = await mkdtemp(join(tmpdir(), "compress-core-noop-ccr-"))
+    process.env.COMPRESS_CORE_DATA_DIR = dir
+    const { flush: flushStats } = await import("../stats-writer.js")
+    const secretMarker = "private-noop-prompt-12345"
+    const body = { model: "noop-test", messages: [{ role: "user", content: secretMarker }] }
+    const ccrEnabled = { ...allOff, strategies: { ...allOff.strategies, ccr: true } }
+    const ctx = { protocol: "chat", model: "noop-test", agent: "node-test", session: "noop", origin: "local", options: ccrEnabled, state: {} }
+    assert.ok(await hooks.onRequest(body, ctx))
+    await flushStats(true)
+    const events = await readEvents()
+    const req = events.find(e => e.type === "request")
+    assert.ok(req && /^[0-9a-f]{64}$/.test(req.beforeSha256) && req.beforeSha256 === req.afterSha256, "no-op request reuses beforeSha256")
+    const stats = JSON.parse(await readFile(join(dir, "stats.json"), "utf8"))
+    assert.ok(stats.ccr && typeof stats.ccr.storeEntries === "number" && typeof stats.ccr.storeBytes === "number")
+    assert.ok(stats.ccr.mode === "none" || stats.ccr.reason === "no_retrieve_tool")
+    assert.ok(!JSON.stringify(stats).includes(secretMarker), "stats.json must never carry prompt text")
+    check("OBS-16 未命中请求复用 SHA-256，stats.json 含只读 CCR 状态且无正文", true)
+  }
 }

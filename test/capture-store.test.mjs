@@ -115,7 +115,8 @@ export async function run() {
       // lab result have a place of their own.
       assert.equal(summary.captures, undefined)
       assert.equal(summary.lab, undefined)
-      assert.ok(Array.isArray(summary.recent) && summary.recent.length <= 1)
+      assert.ok(Array.isArray(summary.recent) && summary.recent.length <= 15)
+      assert.ok(summary.ccr === null || typeof summary.ccr === "object")
       assert.deepEqual((await readdir(pageDir)).filter(name => name.endsWith(".tmp")), [])
     } finally {
       // Later suites must not publish either.

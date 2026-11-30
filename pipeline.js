@@ -146,11 +146,12 @@ function guardPreservedSegments(body, ctx, options) {
     plan.turns = Math.min(settings.lastTurns, userStarts.length)
   }
   const markers = new Map()
-  const snapshot = clone(body)
+  let snapshot = null
   for (const seg of view.segments) {
     const keepSystem = settings.system && seg.role === "system"
     const keepTurn = guardFrom !== null && seg.index >= 0 && seg.index >= guardFrom
     if (!keepSystem && !keepTurn) continue
+    if (!snapshot) snapshot = clone(body)
     plan.segments += 1
     plan.bytes += seg.text.length
     const marker = PRESERVE_PREFIX + markers.size + PRESERVE_SUFFIX

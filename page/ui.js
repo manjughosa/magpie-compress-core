@@ -147,80 +147,109 @@
     return line
   }
 
-  // 一行一个策略；详情只在这一行展开，不把 15 张卡片同时铺开。
+  function renderRow(c, ordNum, ctx) {
+    var open = ctx.open[c.id] === true
+    var row = el("div", "row pref" + (c.on ? "" : " is-off") + (c.available === false ? " is-unavailable" : ""))
+    row.tabIndex = 0
+    row.setAttribute("role", "button")
+    row.setAttribute("aria-expanded", open ? "true" : "false")
+    row.setAttribute("aria-controls", "d-" + c.id)
+    row.dataset.id = c.id
+
+    var ord = el("span", "ord num", String(ordNum).padStart(2, "0"))
+    var who = el("div", "who")
+    var nameLine = el("div", "name-line")
+    nameLine.append(el("span", "name", c.label))
+    nameLine.append(tag(c.badge, c.tone))
+    if (c.tier) nameLine.append(tierChip(c, ctx.T))
+    who.append(nameLine, el("div", "sub", c.why))
+
+    var val = el("div", "val")
+    if (c.available !== false && c.on && c.saved) val.append(el("span", "gain num", c.gain))
+    var sw = switchButton(c.on, c.available === false, function (next) {
+      ctx.onSwitch(c.id, next)
+    }, c.label)
+    var chev = el("span", "chev", "›")
+    val.append(sw, chev)
+    row.append(ord, who, val)
+
+    var detail = el("div", "detail")
+    detail.id = "d-" + c.id
+    if (!open) detail.hidden = true
+    var inner = el("div", "detail-in")
+    if (c.tier) inner.append(tierLine(c, ctx.T))
+    inner.append(el("p", "desc", c.description))
+    if (c.note) inner.append(el("p", "note", (ctx.T.note || "Note: ") + c.note))
+    var stats = el("div", "stats")
+    stats.append(
+      statCell(ctx.T.hits, String(c.runs || 0)),
+      statCell(ctx.T.saved, c.saved ? c.gain.replace("−", "") : "—"),
+      statCell(ctx.T.share, c.share ? Math.round(c.share * 100) + "%" : "—"),
+    )
+    inner.append(stats)
+    var meta = el("div", "meta")
+    meta.append(
+      el("span", "", ctx.T.priority + " " + c.priority),
+      el("span", "", ctx.T.cacheImpact + " " + (ctx.T["cache" + String(c.cacheImpact || "none").charAt(0).toUpperCase() + String(c.cacheImpact || "none").slice(1)] || c.cacheImpact || "—")),
+      el("span", "", ctx.T.inputScope + " " + (ctx.T["scope" + String(c.inputScope || "messages").charAt(0).toUpperCase() + String(c.inputScope || "messages").slice(1)] || c.inputScope || "—")),
+    )
+    inner.append(meta)
+    if (c.available === false) inner.append(el("p", "requires", ctx.T.needs + " " + (c.requires || "—")))
+    if (c.fields && c.fields.length) {
+      var fields = el("div", "fields")
+      c.fields.forEach(function (f) {
+        var v = ctx.config[c.id] && ctx.config[c.id][f.key] != null ? ctx.config[c.id][f.key] : f.defaultValue
+        fields.append(fieldControl(f, v, function (next) { ctx.onField(c.id, f.key, next) }, ctx.T))
+      })
+      inner.append(el("div", "fold-h", ctx.T.config), fields)
+    }
+    detail.append(inner)
+
+    row.addEventListener("click", function (ev) {
+      if (ev.target.closest(".sw, input, select, button, textarea, label")) return
+      ctx.onToggle(c.id)
+    })
+    row.addEventListener("keydown", function (ev) {
+      if (ev.target !== row) return
+      if (ev.key === "Enter" || ev.key === " ") {
+        ev.preventDefault()
+        ctx.onToggle(c.id)
+      }
+    })
+    return [row, detail]
+  }
+
+  // 一行一个策略；详情只在这一行展开，不把 16 张卡片同时铺开。
   function rows(host, cards, ctx) {
     clear(host)
     host.className = "list"
+    var grouped = !!(ctx && ctx.grouped && cards.length > 1)
+    if (!grouped) {
+      cards.forEach(function (c, i) {
+        var pair = renderRow(c, i + 1, ctx)
+        host.append(pair[0], pair[1])
+      })
+      return
+    }
+    var order = ["lossless", "tools", "lossy", "experimental"]
+    var buckets = { lossless: [], tools: [], lossy: [], experimental: [] }
     cards.forEach(function (c, i) {
-      var open = ctx.open[c.id] === true
-      var row = el("div", "row pref" + (c.on ? "" : " is-off") + (c.available === false ? " is-unavailable" : ""))
-      row.tabIndex = 0
-      row.setAttribute("role", "button")
-      row.setAttribute("aria-expanded", open ? "true" : "false")
-      row.setAttribute("aria-controls", "d-" + c.id)
-      row.dataset.id = c.id
-
-      var ord = el("span", "ord num", String(i + 1).padStart(2, "0"))
-      var who = el("div", "who")
-      var nameLine = el("div", "name-line")
-      nameLine.append(el("span", "name", c.label))
-      nameLine.append(tag(c.badge, c.tone))
-      if (c.tier) nameLine.append(tierChip(c, ctx.T))
-      who.append(nameLine, el("div", "sub", c.why))
-
-      var val = el("div", "val")
-      if (c.available !== false && c.on && c.saved) val.append(el("span", "gain num", c.gain))
-      var sw = switchButton(c.on, c.available === false, function (next) {
-        ctx.onSwitch(c.id, next)
-      }, c.label)
-      var chev = el("span", "chev", "›")
-      val.append(sw, chev)
-      row.append(ord, who, val)
-
-      var detail = el("div", "detail")
-      detail.id = "d-" + c.id
-      if (!open) detail.hidden = true
-      var inner = el("div", "detail-in")
-      if (c.tier) inner.append(tierLine(c, ctx.T))
-      inner.append(el("p", "desc", c.description))
-      if (c.note) inner.append(el("p", "note", (ctx.T.note || "Note: ") + c.note))
-      var stats = el("div", "stats")
-      stats.append(
-        statCell(ctx.T.hits, String(c.runs || 0)),
-        statCell(ctx.T.saved, c.saved ? c.gain.replace("−", "") : "—"),
-        statCell(ctx.T.share, c.share ? Math.round(c.share * 100) + "%" : "—"),
-      )
-      inner.append(stats)
-      var meta = el("div", "meta")
-      meta.append(
-        el("span", "", ctx.T.priority + " " + c.priority),
-        el("span", "", ctx.T.cacheImpact + " " + (ctx.T["cache" + String(c.cacheImpact || "none").charAt(0).toUpperCase() + String(c.cacheImpact || "none").slice(1)] || c.cacheImpact || "—")),
-        el("span", "", ctx.T.inputScope + " " + (ctx.T["scope" + String(c.inputScope || "messages").charAt(0).toUpperCase() + String(c.inputScope || "messages").slice(1)] || c.inputScope || "—")),
-      )
-      inner.append(meta)
-      if (c.available === false) inner.append(el("p", "requires", ctx.T.needs + " " + (c.requires || "—")))
-      if (c.fields && c.fields.length) {
-        var fields = el("div", "fields")
-        c.fields.forEach(function (f) {
-          var v = ctx.config[c.id] && ctx.config[c.id][f.key] != null ? ctx.config[c.id][f.key] : f.defaultValue
-          fields.append(fieldControl(f, v, function (next) { ctx.onField(c.id, f.key, next) }, ctx.T))
-        })
-        inner.append(el("div", "fold-h", ctx.T.config), fields)
-      }
-      detail.append(inner)
-
-      row.addEventListener("click", function (ev) {
-        if (ev.target.closest(".sw, input, select, button, textarea, label")) return
-        ctx.onToggle(c.id)
+      var key = buckets[c.group] ? c.group : "lossless"
+      buckets[key].push({ card: c, ord: i + 1 })
+    })
+    order.forEach(function (key) {
+      var list = buckets[key]
+      if (!list.length) return
+      var head = el("div", "group-head")
+      var title = (ctx.T.groups && ctx.T.groups[key]) || key
+      var hint = (ctx.T.groupHints && ctx.T.groupHints[key]) || ""
+      head.append(el("span", "group-title", title), el("span", "group-count", "(" + list.length + ")"))
+      if (hint) head.append(el("span", "group-hint", hint))
+      host.append(head)
+      list.forEach(function (entry) {
+        var pair = renderRow(entry.card, entry.ord, ctx)
+        host.append(pair[0], pair[1])
       })
-      row.addEventListener("keydown", function (ev) {
-        if (ev.target !== row) return
-        if (ev.key === "Enter" || ev.key === " ") {
-          ev.preventDefault()
-          ctx.onToggle(c.id)
-        }
-      })
-      host.append(row, detail)
     })
   }
 
