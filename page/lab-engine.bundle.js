@@ -8470,14 +8470,15 @@ ${GCF_FENCE_CLOSE}`;
     return `${CCR_PROTOCOL_MARKER_SENTINEL} This conversation uses content-compression-retrieve (CCR). When you see a marker like \`[CCR retrieve hash=<24hex> chars=N]\` in a message, it means the full original text (N characters) was stored and replaced with this marker to save space \u2014 ${callHint} to get the original text back verbatim. Copy the hash EXACTLY as written \u2014 all 24 hexadecimal characters, never truncated, abbreviated, or reformatted \u2014 a single wrong character will make the retrieval fail. If you instead see a marker like \`[dedup:ref sha=...]\`, it means that content already appeared earlier in this conversation \u2014 look back in the message history for it; do NOT call ${CCR_RETRIEVE_TOOL_NAME} for a dedup reference.`;
   }
   var callerSupportsCcrRetrieve2 = callerSupportsDirectRetrieve;
+  function partsContainSentinel(parts) {
+    return Array.isArray(parts) && parts.some(
+      (part) => part && typeof part === "object" && typeof part.text === "string" && part.text.includes(CCR_PROTOCOL_MARKER_SENTINEL)
+    );
+  }
   function messageContainsSentinel(message) {
     const content = message && (message.content ?? message.output);
     if (typeof content === "string") return content.includes(CCR_PROTOCOL_MARKER_SENTINEL);
-    if (Array.isArray(content)) {
-      return content.some(
-        (part) => part && typeof part === "object" && typeof part.text === "string" && part.text.includes(CCR_PROTOCOL_MARKER_SENTINEL)
-      );
-    }
+    if (Array.isArray(content)) return partsContainSentinel(content);
     return false;
   }
   function injectCcrProtocolInstruction(body, protocol, indirectHint) {
@@ -8487,7 +8488,8 @@ ${GCF_FENCE_CLOSE}`;
     if (Array.isArray(body.input) && body.input.some(messageContainsSentinel)) return false;
     if (typeof body.instructions === "string" && body.instructions.includes(CCR_PROTOCOL_MARKER_SENTINEL)) return false;
     if (typeof body.system === "string" && body.system.includes(CCR_PROTOCOL_MARKER_SENTINEL)) return false;
-    if (Array.isArray(body.system) && body.system.some(messageContainsSentinel)) return false;
+    if (Array.isArray(body.system) && (partsContainSentinel(body.system) || body.system.some(messageContainsSentinel))) return false;
+    if (partsContainSentinel(body.systemInstruction?.parts)) return false;
     const instruction = indirectHint ? buildCcrProtocolInstructionIndirect(indirectHint) : CCR_PROTOCOL_INSTRUCTION;
     if (protocol === "responses") {
       body.instructions = typeof body.instructions === "string" && body.instructions ? body.instructions + "\n\n" + instruction : instruction;

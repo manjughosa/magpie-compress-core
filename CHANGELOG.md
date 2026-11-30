@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.8 — 2026-11-30
+
+- **CCR protocol instruction idempotency**: check `body.systemInstruction.parts` (Gemini) and `{ type: "text", text }` blocks in array `body.system` (Anthropic) before injecting `[CCR protocol]`, preventing duplicate protocol instructions on re-entry. Added regression tests and refreshed `page/lab-engine.bundle.js`.
+
 ## 0.5.7 — 2026-11-29
 
 - **Capture opt-in**: ship `capture: false` so saving the factory Options does not enable full-conversation snapshots. Both READMEs now describe the opt-in behavior; existing explicit capture settings are unchanged.

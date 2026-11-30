@@ -268,11 +268,13 @@ export async function run() {
     check("responses 取回说明不重复注入", injectCcrProtocolInstruction(secondResponses, "responses") === false)
     const codexMcp = { ...responses, tools: [{ type: "mcp", server_label: "ccr-retrieve" }] }
     check("Codex MCP server_label 可通过门控", callerSupportsCcrRetrieve(codexMcp) === true)
-    const anthropic = { model: "m", tools: [retrieveTool], messages: [{ role: "user", content: [{ type: "text", text }] }, { role: "assistant", content: [{ type: "text", text: "ack" }] }] }
+    const anthropic = { model: "m", tools: [retrieveTool], system: [{ type: "text", text: "Base prompt" }], messages: [{ role: "user", content: [{ type: "text", text }] }, { role: "assistant", content: [{ type: "text", text: "ack" }] }] }
     check("anthropic 协议能压", apply(anthropic, ctxFor("anthropic"), {}) === true)
+    check("anthropic 数组 system 取回说明不重复注入", injectCcrProtocolInstruction(anthropic, "anthropic") === false && anthropic.system.length === 2)
     const gemini = { tools: [{ name: "omniroute_ccr_retrieve" }], contents: [{ role: "user", parts: [{ text }] }, { role: "model", parts: [{ text: "ack" }] }] }
     check("gemini 协议能压", apply(gemini, ctxFor("gemini"), {}) === true)
     check("gemini 取回说明写入 systemInstruction", gemini.systemInstruction.parts[0].text.includes("[CCR protocol]"))
+    check("gemini 取回说明不重复注入", injectCcrProtocolInstruction(gemini, "gemini") === false && gemini.systemInstruction.parts.length === 1)
     check("未知协议 → false", apply(chatWithTool(text), ctxFor("weird"), { requireRetrieveTool: false }) === false)
   }
 

@@ -525,18 +525,16 @@ export function buildCcrProtocolInstructionIndirect(callHint) {
 const callerSupportsCcrRetrieve = callerSupportsDirectRetrieve
 export { callerSupportsCcrRetrieve }
 
+function partsContainSentinel(parts) {
+  return Array.isArray(parts) && parts.some(
+    (part) => part && typeof part === "object" && typeof part.text === "string" && part.text.includes(CCR_PROTOCOL_MARKER_SENTINEL)
+  )
+}
+
 function messageContainsSentinel(message) {
   const content = message && (message.content ?? message.output)
   if (typeof content === "string") return content.includes(CCR_PROTOCOL_MARKER_SENTINEL)
-  if (Array.isArray(content)) {
-    return content.some(
-      (part) =>
-        part &&
-        typeof part === "object" &&
-        typeof part.text === "string" &&
-        part.text.includes(CCR_PROTOCOL_MARKER_SENTINEL)
-    )
-  }
+  if (Array.isArray(content)) return partsContainSentinel(content)
   return false
 }
 
@@ -550,7 +548,8 @@ export function injectCcrProtocolInstruction(body, protocol, indirectHint) {
   if (Array.isArray(body.input) && body.input.some(messageContainsSentinel)) return false
   if (typeof body.instructions === "string" && body.instructions.includes(CCR_PROTOCOL_MARKER_SENTINEL)) return false
   if (typeof body.system === "string" && body.system.includes(CCR_PROTOCOL_MARKER_SENTINEL)) return false
-  if (Array.isArray(body.system) && body.system.some(messageContainsSentinel)) return false
+  if (Array.isArray(body.system) && (partsContainSentinel(body.system) || body.system.some(messageContainsSentinel))) return false
+  if (partsContainSentinel(body.systemInstruction?.parts)) return false
   const instruction = indirectHint ? buildCcrProtocolInstructionIndirect(indirectHint) : CCR_PROTOCOL_INSTRUCTION
   if (protocol === "responses") {
     body.instructions = typeof body.instructions === "string" && body.instructions
