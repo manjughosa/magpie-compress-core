@@ -8,15 +8,24 @@
   var $ = function (id) { return document.getElementById(id) }
   var lastResult = null
   function pick(zh, en) { return I18N && I18N.pick ? I18N.pick(zh, en) : zh }
+  function jsonPlaceholder(protocol) {
+    if (protocol === "anthropic") return '{"model":"claude-fable-5","messages":[{"role":"user","content":[{"type":"text","text":"…"}]},{"role":"assistant","content":[{"type":"text","text":"ok"}]}]}'
+    if (protocol === "responses") return '{"model":"gpt-5.4","input":[{"role":"user","content":[{"type":"input_text","text":"…"}]},{"type":"function_call_output","call_id":"1","output":"…"}]}'
+    if (protocol === "gemini") return '{"model":"gemini","contents":[{"role":"user","parts":[{"text":"…"}]}]}'
+    return '{"model":"lab","messages":[{"role":"user","content":"…"},{"role":"tool","content":"…"}]}'
+  }
+  function syncPlaceholder() {
+    var input = $("labInput")
+    var modeEl = $("labMode")
+    var protoEl = $("labProtocol")
+    if (!input) return
+    input.placeholder = modeEl && modeEl.value === "json"
+      ? jsonPlaceholder(protoEl ? protoEl.value : "chat")
+      : pick("粘贴一段对话或文本…", "Paste a conversation or some text…")
+  }
   if (I18N && I18N.onChange) {
-    I18N.onChange(function (next) {
-      var input = $("labInput")
-      var modeEl = $("labMode")
-      if (input) {
-        input.placeholder = modeEl && modeEl.value === "json"
-          ? '{"model":"lab","messages":[{"role":"user","content":"…"},{"role":"tool","content":"…"}]}'
-          : pick("粘贴一段对话或文本…", "Paste a conversation or some text…")
-      }
+    I18N.onChange(function () {
+      syncPlaceholder()
       if (lastResult) renderLabResult($("labResult"), lastResult)
     })
   }
@@ -72,8 +81,10 @@
 
     var modeEl = $("labMode")
     var mode = modeEl ? modeEl.value : "text"
+    var protoEl = $("labProtocol")
+    var protocol = protoEl ? protoEl.value : "chat"
 
-    globalThis.CompressLab.run(text, strategy.value, getOptions(), mode)
+    globalThis.CompressLab.run(text, strategy.value, getOptions(), mode, protocol)
       .then(function (res) {
         lastResult = res
         if (status) status.textContent = ""
@@ -182,18 +193,20 @@
     if (!btn) return
     btn.addEventListener("click", runLabTest)
 
-    // 换个形态就换个例子，免得对着 textarea 猜该粘什么
+    // 换个形态或协议就换个例子，免得对着 textarea 猜该粘什么
     var modeEl = $("labMode")
-    var input = $("labInput")
-    if (modeEl && input) {
-      var syncPlaceholder = function () {
-        input.placeholder = modeEl.value === "json"
-          ? '{"model":"lab","messages":[{"role":"user","content":"…"},{"role":"tool","content":"…"}]}'
-          : pick("粘贴一段对话或文本…", "Paste a conversation or some text…")
-      }
-      modeEl.addEventListener("change", syncPlaceholder)
-      syncPlaceholder()
+    var protoEl = $("labProtocol")
+    var strategyEl = $("labStrategy")
+    if (modeEl) modeEl.addEventListener("change", syncPlaceholder)
+    if (protoEl) protoEl.addEventListener("change", syncPlaceholder)
+    if (strategyEl && protoEl) {
+      strategyEl.addEventListener("change", function () {
+        if (strategyEl.value === "omniglyph") protoEl.value = "anthropic"
+        else if (strategyEl.value === "codex-responses") protoEl.value = "responses"
+        syncPlaceholder()
+      })
     }
+    syncPlaceholder()
 
     populateLabStrategies()
   }

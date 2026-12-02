@@ -31,7 +31,11 @@ function parseRequest(request) {
   if (typeof input !== "string") inputError("input 必须是字符串", "input must be a string")
   if (encoder.encode(input).length > MAX_LAB_BYTES) inputError(`input 不能超过 ${MAX_LAB_BYTES} 字节`, `input must be under ${MAX_LAB_BYTES} bytes`)
 
-  if (mode === "text") return { model: "lab", messages: [{ role: "user", content: input }] }
+  if (mode === "text") {
+    if (protocol === "responses") return { model: "lab", input: [{ role: "user", content: [{ type: "input_text", text: input }] }] }
+    if (protocol === "gemini") return { model: "lab", contents: [{ role: "user", parts: [{ text: input }] }] }
+    return { model: "lab", messages: [{ role: "user", content: input }] }
+  }
   let body
   try { body = JSON.parse(input) } catch { inputError("JSON 格式无效", "invalid JSON") }
   if (!body || typeof body !== "object" || Array.isArray(body)) inputError("JSON 顶层必须是对象", "the JSON top level must be an object")

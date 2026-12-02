@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.13 — 2026-12-02
+
+- **Lab protocol selector & strategy auto-switching**: add a request protocol selector (`chat`, `anthropic`, `responses`, `gemini`) to the Lab view in both `page/index.html` and `page/settings.html`, wire it through `page/audit.js`, `page/lab-engine.js`, and `lab.js`, auto-switch to `anthropic` for `omniglyph` and `responses` for `codex-responses`, and update JSON placeholders per protocol.
+- **Complete Lab skip reasons**: fill in missing Chinese and English Lab skip explanations (`no_retrieve_tool`, all `image_*` / `no_eligible_image_text` reasons, `body_too_large`, `failed_open`, and updated `protocol_not_responses`), rebuild `page/lab-engine.bundle.js`, and add multi-protocol / bundle regression tests in `test/lab.test.mjs`.
+
 ## 0.5.12 — 2026-12-02
 
 - **Localized strategy config fields**: translate the remaining 5 English-only config field labels and descriptions in `ccr` (`minChars`, `retrievalRampFactor`) and `relevance` (`overlapThreshold`, `budgetPercent`, `boilerplateWeight`) into Chinese while preserving their English strings in `FIELD_EN` (`page/view.js`).

@@ -10477,7 +10477,11 @@ ${GCF_FENCE_CLOSE}`;
     if (!PROTOCOLS.has(protocol)) inputError("protocol \u4EC5\u652F\u6301 chat\u3001responses\u3001anthropic\u3001gemini", "protocol supports only chat, responses, anthropic, or gemini");
     if (typeof input !== "string") inputError("input \u5FC5\u987B\u662F\u5B57\u7B26\u4E32", "input must be a string");
     if (encoder.encode(input).length > MAX_LAB_BYTES) inputError(`input \u4E0D\u80FD\u8D85\u8FC7 ${MAX_LAB_BYTES} \u5B57\u8282`, `input must be under ${MAX_LAB_BYTES} bytes`);
-    if (mode === "text") return { model: "lab", messages: [{ role: "user", content: input }] };
+    if (mode === "text") {
+      if (protocol === "responses") return { model: "lab", input: [{ role: "user", content: [{ type: "input_text", text: input }] }] };
+      if (protocol === "gemini") return { model: "lab", contents: [{ role: "user", parts: [{ text: input }] }] };
+      return { model: "lab", messages: [{ role: "user", content: input }] };
+    }
     let body;
     try {
       body = JSON.parse(input);
@@ -10558,10 +10562,23 @@ ${GCF_FENCE_CLOSE}`;
     no_matching_tool_output_filter: "\u8F93\u5165\u91CC\u6CA1\u6709\u8BC6\u522B\u5230\u547D\u4EE4\u8F93\u51FA\u2014\u2014\u8FD9\u4E2A\u7B56\u7565\u53EA\u5904\u7406\u5DE5\u5177\u7ED3\u679C\u3002",
     no_eligible_json_array_or_not_smaller: "\u6CA1\u6709\u591F\u5927\u7684 JSON \u6570\u7EC4\u53EF\u6298\u53E0\uFF0C\u6216\u8005\u538B\u5B8C\u53CD\u800C\u66F4\u5927\u3002",
     no_eligible_response_item: "\u8FD9\u6761\u8BF7\u6C42\u91CC\u6CA1\u6709 Responses \u534F\u8BAE\u7684 shell / patch / search \u5DE5\u5177\u8F93\u51FA\u3002",
-    protocol_not_responses: "\u8FD9\u4E2A\u7B56\u7565\u53EA\u5BF9 Responses \u534F\u8BAE\u751F\u6548\uFF0C\u5B9E\u9A8C\u5BA4\u76EE\u524D\u6309 chat \u8DD1\u3002",
+    protocol_not_responses: "\u8FD9\u4E2A\u7B56\u7565\u53EA\u5BF9 Responses \u534F\u8BAE\u751F\u6548\uFF0C\u8BF7\u628A\u300C\u8BF7\u6C42\u534F\u8BAE\u300D\u5207\u5230 Responses\u3002",
     budget_exceeded: "\u8D85\u51FA\u4E86\u8FD9\u6B21\u8BD5\u538B\u7684\u65F6\u95F4\u9884\u7B97\u3002",
     round_trip_mismatch: "\u538B\u5B8C\u8FD8\u539F\u4E0D\u56DE\u53BB\uFF0C\u5DF2\u6309 fail-open \u56DE\u6EDA\u3002",
     engine_error: "\u7B56\u7565\u5185\u90E8\u62A5\u9519\uFF0C\u5DF2\u6309 fail-open \u56DE\u6EDA\u3002",
+    failed_open: "\u51FA\u9519\u540E\u653E\u884C\u3002",
+    no_retrieve_tool: "\u672A\u8BC6\u522B\u5230\u53D6\u56DE\u5951\u7EA6\uFF0C\u8BF7\u68C0\u67E5 MCP \u914D\u7F6E\u548C\u5DE5\u5177\u58F0\u660E\u3002",
+    image_protocol_unsupported: "\u5F53\u524D\u534F\u8BAE\u4E0D\u652F\u6301\u6B64\u56FE\u50CF\u7B56\u7565\u3002",
+    image_model_unsupported: "\u5F53\u524D\u6A21\u578B\u4E0D\u5728\u56FE\u50CF\u7B56\u7565\u652F\u6301\u8303\u56F4\u3002",
+    image_transport_unsupported: "\u5F53\u524D\u8DEF\u7531\u4E0D\u6EE1\u8DB3\u539F\u56FE\u4F20\u8F93\u6761\u4EF6\u3002",
+    image_transport_unconfirmed: "\u5C1A\u672A\u786E\u8BA4\u8DEF\u7531\u539F\u56FE\u76F4\u4F20\u3002",
+    image_cache_unconfirmed: "\u5C1A\u672A\u786E\u8BA4\u6587\u672C\u672A\u547D\u4E2D\u7F13\u5B58\u3002",
+    no_eligible_image_text: "\u6CA1\u6709\u7B26\u5408\u6761\u4EF6\u7684\u5386\u53F2 ASCII \u6587\u672C\u3002",
+    image_limits_exceeded: "\u56FE\u50CF\u8D85\u8FC7\u9875\u6570\u6216\u5C3A\u5BF8\u4E0A\u9650\u3002",
+    image_not_cheaper: "\u56FE\u50CF token \u4F30\u7B97\u6CA1\u6709\u8DB3\u591F\u6536\u76CA\u3002",
+    image_not_smaller: "\u7F16\u7801\u540E\u8BF7\u6C42\u4F53\u6CA1\u6709\u53D8\u5C0F\u3002",
+    image_encode_failed: "\u56FE\u50CF\u7F16\u7801\u5931\u8D25\uFF0C\u539F\u6837\u653E\u884C\u3002",
+    body_too_large: "body \u8D85\u8FC7\u5C3A\u5BF8\u4E0A\u9650\uFF0C\u539F\u6837\u653E\u884C\u3002",
     unavailable: "\u8FD9\u4E2A\u7B56\u7565\u5728\u5F53\u524D\u73AF\u5883\u91CC\u8DD1\u4E0D\u4E86\u3002",
     disabled: "\u8FD9\u6B21\u6CA1\u542F\u7528\u8FD9\u4E2A\u7B56\u7565\u3002",
     changed: "\u6539\u52A8\u4E86\u3002"
@@ -10573,10 +10590,23 @@ ${GCF_FENCE_CLOSE}`;
     no_matching_tool_output_filter: "No command output recognized \u2014 this strategy only handles tool results.",
     no_eligible_json_array_or_not_smaller: "No JSON array large enough to fold, or the result is not smaller.",
     no_eligible_response_item: "No Responses-protocol shell / patch / search output in this request.",
-    protocol_not_responses: "This strategy only applies to the Responses protocol; the lab currently runs chat.",
+    protocol_not_responses: "This strategy only applies to the Responses protocol; switch \u201CRequest protocol\u201D to Responses.",
     budget_exceeded: "This test exceeded its time budget.",
     round_trip_mismatch: "The result could not be restored, so it was rolled back (fail-open).",
     engine_error: "The strategy errored and was rolled back (fail-open).",
+    failed_open: "errored, passed through.",
+    no_retrieve_tool: "No retrieve contract recognized; check MCP configuration and tool declarations.",
+    image_protocol_unsupported: "This protocol does not support this image strategy.",
+    image_model_unsupported: "This model is outside the supported image strategy range.",
+    image_transport_unsupported: "This route does not preserve original image transport.",
+    image_transport_unconfirmed: "Original image passthrough has not been confirmed.",
+    image_cache_unconfirmed: "Uncached text has not been confirmed.",
+    no_eligible_image_text: "No eligible historical ASCII text.",
+    image_limits_exceeded: "Image page or size limit exceeded.",
+    image_not_cheaper: "Estimated image tokens do not offer enough savings.",
+    image_not_smaller: "The encoded request body is not smaller.",
+    image_encode_failed: "Image encoding failed; passed through unchanged.",
+    body_too_large: "body over the size cap, passed through.",
     unavailable: "This strategy cannot run in this environment.",
     disabled: "This strategy was not enabled for this test.",
     changed: "changed."
@@ -10590,11 +10620,12 @@ ${GCF_FENCE_CLOSE}`;
         why: I18N2 && I18N2.lang === "en" && globalThis.CompressView ? globalThis.CompressView.whyEn(e.id) || e.why || "" : e.why || ""
       };
     }),
-    async run(input, strategy, options, mode) {
+    async run(input, strategy, options, mode, protocol) {
       if (typeof input !== "string" || !input.trim()) throw new Error(pick("\u8BF7\u8F93\u5165\u8981\u8BD5\u538B\u7684\u6587\u672C\u3002", "Enter some text to compress."));
       if (encoder2.encode(input).length > 256e3) throw new Error(pick("\u8BD5\u538B\u6587\u672C\u4E0D\u80FD\u8D85\u8FC7 256 KB\u3002", "Test input must be under 256 KB."));
       const meta = engineById(strategy);
       if (!meta || meta.available === false) throw new Error(pick("\u8FD9\u4E2A\u7B56\u7565\u5F53\u524D\u4E0D\u53EF\u7528\u3002", "This strategy is currently unavailable."));
+      const proto = ["chat", "responses", "anthropic", "gemini"].includes(protocol) ? protocol : "chat";
       const shape = mode === "json" ? "json" : "text";
       if (shape === "json") {
         let parsed = null;
@@ -10605,13 +10636,14 @@ ${GCF_FENCE_CLOSE}`;
         }
         if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error(pick("\u8BF7\u6C42\u4F53 JSON \u7684\u9876\u5C42\u5FC5\u987B\u662F\u5BF9\u8C61\u3002", "The request body JSON must have an object at the top level."));
       }
-      const result = await runLab({ id: `lab-${Date.now()}`, mode: shape, input, protocol: "chat", strategy }, options);
+      const result = await runLab({ id: `lab-${Date.now()}`, mode: shape, input, protocol: proto, strategy }, options);
       if (!result.ok) throw new Error(result.error || pick("\u8BD5\u538B\u5931\u8D25", "Test failed"));
       const record = result.record || {};
       return {
         id: result.id,
         at: result.at,
         strategy,
+        protocol: proto,
         label: meta.label || strategy,
         why: I18N2 && I18N2.lang === "en" && globalThis.CompressView ? globalThis.CompressView.whyEn(strategy) || meta.why || "" : meta.why || "",
         mode: shape,
