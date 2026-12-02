@@ -22,8 +22,8 @@ export const RELEVANCE_SCHEMA = [
   {
     key: "overlapThreshold",
     type: "number",
-    label: "Overlap threshold",
-    description: "Sentences with Jaccard overlap below this are candidates for removal.",
+    label: "重叠度阈值",
+    description: "与最近用户消息的 Jaccard 词项重叠度低于该值的句子会被列为可删除候选。",
     defaultValue: 0.1,
     min: 0,
     max: 1,
@@ -31,8 +31,8 @@ export const RELEVANCE_SCHEMA = [
   {
     key: "budgetPercent",
     type: "number",
-    label: "Budget percent",
-    description: "Target fraction of original character count to retain (0–1).",
+    label: "保留比例",
+    description: "目标保留原字符数的比例（0–1）。",
     defaultValue: 0.5,
     min: 0.1,
     max: 1,
@@ -40,8 +40,8 @@ export const RELEVANCE_SCHEMA = [
   {
     key: "boilerplateWeight",
     type: "number",
-    label: "Boilerplate weight",
-    description: "Weight applied to boilerplate penalty when scoring sentences.",
+    label: "套话惩罚权重",
+    description: "给句子打分时对套话（boilerplate）扣分的权重。",
     defaultValue: 0.5,
     min: 0,
     max: 1,

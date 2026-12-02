@@ -104,8 +104,8 @@ export const configSchema = [
   {
     key: "minChars",
     type: "number",
-    label: "Minimum block characters",
-    description: "Minimum character count for a block to be a CCR candidate.",
+    label: "最小块字符",
+    description: "文本块至少达到这个字符数才会参与 CCR 折叠。",
     defaultValue: DEFAULT_MIN_CHARS,
     min: 100,
     max: 1000000,
@@ -113,11 +113,9 @@ export const configSchema = [
   {
     key: "retrievalRampFactor",
     type: "number",
-    label: "Retrieval ramp factor (H8)",
+    label: "取回递增系数（H8）",
     description:
-      "How steeply frequently-retrieved blocks resist compression. Each prior retrieval raises " +
-      "the effective minimum block size linearly; 1 disables the ramp (binary skip at the " +
-      "threshold only).",
+      "频繁被取回的块抗压缩的陡峭程度。每次历史取回都会按线性比例提高有效最小字符阈值；设为 1 表示关闭递增（仅按基础阈值判断是否跳过）。",
     defaultValue: RETRIEVAL_RAMP_FACTOR_DEFAULT,
     min: 1,
     max: 100,

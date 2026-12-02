@@ -4897,8 +4897,8 @@ ${GCF_FENCE_CLOSE}`;
     {
       key: "overlapThreshold",
       type: "number",
-      label: "Overlap threshold",
-      description: "Sentences with Jaccard overlap below this are candidates for removal.",
+      label: "\u91CD\u53E0\u5EA6\u9608\u503C",
+      description: "\u4E0E\u6700\u8FD1\u7528\u6237\u6D88\u606F\u7684 Jaccard \u8BCD\u9879\u91CD\u53E0\u5EA6\u4F4E\u4E8E\u8BE5\u503C\u7684\u53E5\u5B50\u4F1A\u88AB\u5217\u4E3A\u53EF\u5220\u9664\u5019\u9009\u3002",
       defaultValue: 0.1,
       min: 0,
       max: 1
@@ -4906,8 +4906,8 @@ ${GCF_FENCE_CLOSE}`;
     {
       key: "budgetPercent",
       type: "number",
-      label: "Budget percent",
-      description: "Target fraction of original character count to retain (0\u20131).",
+      label: "\u4FDD\u7559\u6BD4\u4F8B",
+      description: "\u76EE\u6807\u4FDD\u7559\u539F\u5B57\u7B26\u6570\u7684\u6BD4\u4F8B\uFF080\u20131\uFF09\u3002",
       defaultValue: 0.5,
       min: 0.1,
       max: 1
@@ -4915,8 +4915,8 @@ ${GCF_FENCE_CLOSE}`;
     {
       key: "boilerplateWeight",
       type: "number",
-      label: "Boilerplate weight",
-      description: "Weight applied to boilerplate penalty when scoring sentences.",
+      label: "\u5957\u8BDD\u60E9\u7F5A\u6743\u91CD",
+      description: "\u7ED9\u53E5\u5B50\u6253\u5206\u65F6\u5BF9\u5957\u8BDD\uFF08boilerplate\uFF09\u6263\u5206\u7684\u6743\u91CD\u3002",
       defaultValue: 0.5,
       min: 0,
       max: 1
@@ -8135,8 +8135,8 @@ ${GCF_FENCE_CLOSE}`;
     {
       key: "minChars",
       type: "number",
-      label: "Minimum block characters",
-      description: "Minimum character count for a block to be a CCR candidate.",
+      label: "\u6700\u5C0F\u5757\u5B57\u7B26",
+      description: "\u6587\u672C\u5757\u81F3\u5C11\u8FBE\u5230\u8FD9\u4E2A\u5B57\u7B26\u6570\u624D\u4F1A\u53C2\u4E0E CCR \u6298\u53E0\u3002",
       defaultValue: DEFAULT_MIN_CHARS,
       min: 100,
       max: 1e6
@@ -8144,8 +8144,8 @@ ${GCF_FENCE_CLOSE}`;
     {
       key: "retrievalRampFactor",
       type: "number",
-      label: "Retrieval ramp factor (H8)",
-      description: "How steeply frequently-retrieved blocks resist compression. Each prior retrieval raises the effective minimum block size linearly; 1 disables the ramp (binary skip at the threshold only).",
+      label: "\u53D6\u56DE\u9012\u589E\u7CFB\u6570\uFF08H8\uFF09",
+      description: "\u9891\u7E41\u88AB\u53D6\u56DE\u7684\u5757\u6297\u538B\u7F29\u7684\u9661\u5CED\u7A0B\u5EA6\u3002\u6BCF\u6B21\u5386\u53F2\u53D6\u56DE\u90FD\u4F1A\u6309\u7EBF\u6027\u6BD4\u4F8B\u63D0\u9AD8\u6709\u6548\u6700\u5C0F\u5B57\u7B26\u9608\u503C\uFF1B\u8BBE\u4E3A 1 \u8868\u793A\u5173\u95ED\u9012\u589E\uFF08\u4EC5\u6309\u57FA\u7840\u9608\u503C\u5224\u65AD\u662F\u5426\u8DF3\u8FC7\uFF09\u3002",
       defaultValue: RETRIEVAL_RAMP_FACTOR_DEFAULT,
       min: 1,
       max: 100
@@ -10187,11 +10187,12 @@ ${GCF_FENCE_CLOSE}`;
       plan.turns = Math.min(settings.lastTurns, userStarts.length);
     }
     const markers = /* @__PURE__ */ new Map();
-    const snapshot = clone(body);
+    let snapshot = null;
     for (const seg of view.segments) {
       const keepSystem = settings.system && seg.role === "system";
       const keepTurn = guardFrom !== null && seg.index >= 0 && seg.index >= guardFrom;
       if (!keepSystem && !keepTurn) continue;
+      if (!snapshot) snapshot = clone(body);
       plan.segments += 1;
       plan.bytes += seg.text.length;
       const marker = PRESERVE_PREFIX + markers.size + PRESERVE_SUFFIX;

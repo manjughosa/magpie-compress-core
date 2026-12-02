@@ -67,8 +67,8 @@ globalThis.CompressCatalog = {
         {
           "key": "minChars",
           "type": "number",
-          "label": "Minimum block characters",
-          "description": "Minimum character count for a block to be a CCR candidate.",
+          "label": "最小块字符",
+          "description": "文本块至少达到这个字符数才会参与 CCR 折叠。",
           "defaultValue": 2000,
           "min": 100,
           "max": 1000000
@@ -76,8 +76,8 @@ globalThis.CompressCatalog = {
         {
           "key": "retrievalRampFactor",
           "type": "number",
-          "label": "Retrieval ramp factor (H8)",
-          "description": "How steeply frequently-retrieved blocks resist compression. Each prior retrieval raises the effective minimum block size linearly; 1 disables the ramp (binary skip at the threshold only).",
+          "label": "取回递增系数（H8）",
+          "description": "频繁被取回的块抗压缩的陡峭程度。每次历史取回都会按线性比例提高有效最小字符阈值；设为 1 表示关闭递增（仅按基础阈值判断是否跳过）。",
           "defaultValue": 2,
           "min": 1,
           "max": 100
@@ -493,8 +493,8 @@ globalThis.CompressCatalog = {
         {
           "key": "overlapThreshold",
           "type": "number",
-          "label": "Overlap threshold",
-          "description": "Sentences with Jaccard overlap below this are candidates for removal.",
+          "label": "重叠度阈值",
+          "description": "与最近用户消息的 Jaccard 词项重叠度低于该值的句子会被列为可删除候选。",
           "defaultValue": 0.1,
           "min": 0,
           "max": 1
@@ -502,8 +502,8 @@ globalThis.CompressCatalog = {
         {
           "key": "budgetPercent",
           "type": "number",
-          "label": "Budget percent",
-          "description": "Target fraction of original character count to retain (0–1).",
+          "label": "保留比例",
+          "description": "目标保留原字符数的比例（0–1）。",
           "defaultValue": 0.5,
           "min": 0.1,
           "max": 1
@@ -511,8 +511,8 @@ globalThis.CompressCatalog = {
         {
           "key": "boilerplateWeight",
           "type": "number",
-          "label": "Boilerplate weight",
-          "description": "Weight applied to boilerplate penalty when scoring sentences.",
+          "label": "套话惩罚权重",
+          "description": "给句子打分时对套话（boilerplate）扣分的权重。",
           "defaultValue": 0.5,
           "min": 0,
           "max": 1

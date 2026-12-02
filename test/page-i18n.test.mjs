@@ -134,4 +134,47 @@ export async function run() {
     const zhCard = view.cards({ ccr: true }, {}, "zh")[0]
     check("view: Chinese card preserved", zhCard.why.indexOf("内容寻址") >= 0 && zhCard.fields[0].label === "最小块字节")
   }
+
+  {
+    const enginesSrc = readFileSync(join(root, "page", "engines.js"), "utf8")
+    const sandbox = { console }
+    sandbox.globalThis = sandbox
+    vm.createContext(sandbox)
+    vm.runInContext(enginesSrc, sandbox)
+    vm.runInContext(viewSrc, sandbox)
+    const view = sandbox.CompressView
+    const zhCards = view.cards(null, {}, "zh")
+    const enCards = view.cards(null, {}, "en")
+    const missingZh = []
+    const leakedZhInEn = []
+    for (const card of zhCards) {
+      for (const f of card.fields || []) {
+        if (!/[\u4e00-\u9fff]/.test(f.label || "")) missingZh.push(`${card.id}.${f.key}.label`)
+        if (f.description && !/[\u4e00-\u9fff]/.test(f.description)) missingZh.push(`${card.id}.${f.key}.description`)
+      }
+    }
+    for (const card of enCards) {
+      for (const f of card.fields || []) {
+        if (/[\u4e00-\u9fff]/.test(f.label || "")) leakedZhInEn.push(`${card.id}.${f.key}.label`)
+        if (/[\u4e00-\u9fff]/.test(f.description || "")) leakedZhInEn.push(`${card.id}.${f.key}.description`)
+      }
+    }
+    check("real catalog: every field label and description in zh has Chinese", missingZh.length === 0, missingZh.join(", "))
+    check("real catalog: no field label or description in en leaks Chinese", leakedZhInEn.length === 0, leakedZhInEn.join(", "))
+
+    const ccrZh = zhCards.find((c) => c.id === "ccr")
+    const ccrEn = enCards.find((c) => c.id === "ccr")
+    const relZh = zhCards.find((c) => c.id === "relevance")
+    const relEn = enCards.find((c) => c.id === "relevance")
+    const field = (card, key) => (card?.fields || []).find((f) => f.key === key)
+    check("real catalog: ccr.minChars zh/en",
+      field(ccrZh, "minChars")?.label === "最小块字符" &&
+      field(ccrEn, "minChars")?.label === "Minimum block characters")
+    check("real catalog: ccr.retrievalRampFactor zh/en",
+      field(ccrZh, "retrievalRampFactor")?.label === "取回递增系数（H8）" &&
+      field(ccrEn, "retrievalRampFactor")?.label === "Retrieval ramp factor (H8)")
+    check("real catalog: relevance.overlapThreshold zh/en",
+      field(relZh, "overlapThreshold")?.label === "重叠度阈值" &&
+      field(relEn, "overlapThreshold")?.label === "Overlap threshold")
+  }
 }

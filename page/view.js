@@ -329,8 +329,7 @@
     "已确认未缓存": "Confirmed uncached",
   }
 
-  // [label, description] keyed by strategy id and config field key. Fields whose
-  // labels are already English are left out and fall through unchanged.
+  // [label, description] keyed by strategy id and config field key for English mode.
   var FIELD_EN = {
     "session-dedup": {
       minBlockChars: ["Minimum block chars", "Blocks shorter than this are not deduplicated."],
@@ -338,6 +337,8 @@
       preserveCurrentTurn: ["Preserve current turn", "Off by default: the turn being sent is deduplicated too, keeping the prefix strictly stable. On: send the current turn as-is; it is rewritten once when it becomes history, costing one cache miss."],
     },
     ccr: {
+      minChars: ["Minimum block characters", "Minimum character count for a block to be a CCR candidate."],
+      retrievalRampFactor: ["Retrieval ramp factor (H8)", "How steeply frequently-retrieved blocks resist compression. Each prior retrieval raises the effective minimum block size linearly; 1 disables the ramp (binary skip at the threshold only)."],
       preserveCurrentTurn: ["Preserve current turn", "On by default: do not replace content after the last assistant message with CCR pointers; preserve everything when there is no assistant. Set false to allow current-turn folding."],
       minBlockBytes: ["Minimum block bytes", "Blocks smaller than this UTF-8 byte count are not replaced; 0 uses only the minChars character threshold."],
       minRepeat: ["Minimum repeats", "How many times the same block must appear in this body before folding; 1 = upstream semantics (no repeat required)."],
@@ -375,6 +376,11 @@
     "leanctx-structured": {
       dropEntropy: ["High-entropy column drop threshold", "1 = drop no columns; below 1 drops columns whose unique-value ratio reaches the threshold. Tool output only."],
       formats: ["Formats", "Only explicitly recognized CSV/TSV/YAML; never ordinary conversation or JSON."],
+    },
+    relevance: {
+      overlapThreshold: ["Overlap threshold", "Sentences with Jaccard overlap below this are candidates for removal."],
+      budgetPercent: ["Budget percent", "Target fraction of original character count to retain (0–1)."],
+      boilerplateWeight: ["Boilerplate weight", "Weight applied to boilerplate penalty when scoring sentences."],
     },
     caveman: {
       lang: ["Language", "auto detects from content (Han characters without kana => Chinese; otherwise keyword scoring); falls back to the English rule pack."],

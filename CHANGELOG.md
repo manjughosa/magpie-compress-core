@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.12 — 2026-12-02
+
+- **Localized strategy config fields**: translate the remaining 5 English-only config field labels and descriptions in `ccr` (`minChars`, `retrievalRampFactor`) and `relevance` (`overlapThreshold`, `budgetPercent`, `boilerplateWeight`) into Chinese while preserving their English strings in `FIELD_EN` (`page/view.js`).
+- **Page artifacts & i18n guard**: rebuild `page/engines.js` and `page/lab-engine.bundle.js`, and add real-catalog bilingual field assertions in `test/page-i18n.test.mjs` so neither Chinese nor English mode leaks untranslated field metadata.
+
 ## 0.5.11 — 2026-12-01
 
 - **Shared page controller**: extract the duplicated view/state/save/diff controller from `page/app.js` and `page/panel.js` into `page/shared.js`, keeping `app.js` and `panel.js` as thin entrypoints and updating `index.html`, `settings.html`, `usage.html`, and page regression tests.
