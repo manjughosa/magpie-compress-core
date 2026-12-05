@@ -84,6 +84,13 @@ Bash
 mcp__ccr-retrieve__omniroute_ccr_retrieve
 mcp__context7__query-docs`
 
+// Codex 原生 ToolSearch 的命名空间摘要：只列 server 名，不列工具全名。
+// 2026-12-05 的真实 developer 消息里就是这一行，旧门控判 none。
+const CODEX_NAMESPACE_SUMMARY = `Deferred tool namespaces:
+- mcp__artifact_session: Use this first-party JavaScript tool for persistent spreadsheet and presentation authoring.
+- mcp__magpie: Tools of ccr-retrieve, exa (Web search and code search built for agents), rea (REA provides reverse-engineering tools for local artifacts).
+- mcp__node_repl: Use \`js\` for \`node_repl\` execution with persistent, redeclarable top-level bindings.`
+
 // Synthetic lazy-MCP contract: installed Antigravity exposes call_mcp_tool and
 // caches this schema under mcp/ccr-retrieve/; live captures currently omit it.
 const ANTIGRAVITY_SYSTEM = `<mcp_servers>
@@ -350,6 +357,32 @@ const FIXTURES = [
       ],
     },
     "codex", "deferred", "responses"
+  ),
+  fixture(
+    "codex (deferred namespace summary lists ccr-retrieve server)",
+    {
+      ...contentBody("responses"),
+      input: [
+        { type: "message", role: "developer", content: [{ type: "input_text", text: CODEX_NAMESPACE_SUMMARY }] },
+        ...contentBody("responses").input,
+      ],
+    },
+    "codex", "deferred", "responses"
+  ),
+  fixture(
+    "codex (deferred namespace summary without ccr-retrieve stays none)",
+    {
+      ...contentBody("responses"),
+      input: [
+        {
+          type: "message",
+          role: "developer",
+          content: [{ type: "input_text", text: CODEX_NAMESPACE_SUMMARY.replace("Tools of ccr-retrieve, exa", "Tools of exa") }],
+        },
+        ...contentBody("responses").input,
+      ],
+    },
+    "codex", "none", "responses"
   ),
   fixture(
     "codex (input user text cannot advertise retrieve)",

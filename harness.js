@@ -161,6 +161,31 @@ function listedRetrieveIdentifier(text) {
   return null
 }
 
+// Codex 原生 ToolSearch 的命名空间摘要只写 server 名，不写工具全名：
+//   Deferred tool namespaces:
+//   - mcp__magpie: Tools of ccr-retrieve, exa (...), rea (...)
+// 这一行说明 ccr-retrieve 这个 server 已挂在命名空间下；工具全名按
+// Codex 的 <namespace>__<server>__<tool> 规则还原，供调用提示使用。
+const CODEX_DEFERRED_NAMESPACE_RE = /^[-*+]\s*(mcp__[A-Za-z0-9_.-]+):\s*Tools of\s+(.+)$/i
+const CCR_SERVER_NAME_RE = /(?:^|,)\s*ccr[-_]retrieve(?:\s*\(|,|\.|$)/i
+
+function codexDeferredNamespaceRetrieve(texts) {
+  for (const text of texts) {
+    for (const rawLine of text.split(/\r?\n/)) {
+      const match = CODEX_DEFERRED_NAMESPACE_RE.exec(rawLine.trim())
+      if (!match) continue
+      if (!CCR_SERVER_NAME_RE.test(match[2])) continue
+      const namespace = match[1]
+      const qualified = `${namespace}__ccr_retrieve__${CCR_RETRIEVE_TOOL_NAME}`
+      return {
+        toolName: qualified,
+        callHint: `use ToolSearch to load the \`${qualified}\` tool (the \`${CCR_RETRIEVE_TOOL_NAME}\` tool of server \`ccr-retrieve\`), then call it with the hash`,
+      }
+    }
+  }
+  return null
+}
+
 // Antigravity's generic MCP dispatcher needs both its callable schema and a
 // server-scoped tool listing; a server name or a prose mention alone is not enough.
 function routedMcpRetrieve(body, texts) {
@@ -248,6 +273,8 @@ export function callerAdvertisesDeferredRetrieve(body) {
   const deferredTexts = texts.map(text => text.replace(/<mcp_servers>[\s\S]*?(?:<\/mcp_servers>|$)/g, ""))
   const hasDeferredMarker = deferredTexts.some((text) => DEFERRED_MARKER_RE.test(text))
   if (!hasDeferredMarker) return null
+  const codexNamespace = codexDeferredNamespaceRetrieve(deferredTexts)
+  if (codexNamespace) return codexNamespace
   for (const text of deferredTexts) {
     const name = listedRetrieveIdentifier(text)
     if (name) {

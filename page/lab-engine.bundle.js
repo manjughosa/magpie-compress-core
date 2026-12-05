@@ -863,6 +863,24 @@
     }
     return null;
   }
+  var CODEX_DEFERRED_NAMESPACE_RE = /^[-*+]\s*(mcp__[A-Za-z0-9_.-]+):\s*Tools of\s+(.+)$/i;
+  var CCR_SERVER_NAME_RE = /(?:^|,)\s*ccr[-_]retrieve(?:\s*\(|,|\.|$)/i;
+  function codexDeferredNamespaceRetrieve(texts2) {
+    for (const text of texts2) {
+      for (const rawLine of text.split(/\r?\n/)) {
+        const match = CODEX_DEFERRED_NAMESPACE_RE.exec(rawLine.trim());
+        if (!match) continue;
+        if (!CCR_SERVER_NAME_RE.test(match[2])) continue;
+        const namespace = match[1];
+        const qualified = `${namespace}__ccr_retrieve__${CCR_RETRIEVE_TOOL_NAME}`;
+        return {
+          toolName: qualified,
+          callHint: `use ToolSearch to load the \`${qualified}\` tool (the \`${CCR_RETRIEVE_TOOL_NAME}\` tool of server \`ccr-retrieve\`), then call it with the hash`
+        };
+      }
+    }
+    return null;
+  }
   function routedMcpRetrieve(body, texts2) {
     const findCaller = (tools) => {
       if (!Array.isArray(tools)) return null;
@@ -935,6 +953,8 @@
     const deferredTexts = texts2.map((text) => text.replace(/<mcp_servers>[\s\S]*?(?:<\/mcp_servers>|$)/g, ""));
     const hasDeferredMarker = deferredTexts.some((text) => DEFERRED_MARKER_RE.test(text));
     if (!hasDeferredMarker) return null;
+    const codexNamespace = codexDeferredNamespaceRetrieve(deferredTexts);
+    if (codexNamespace) return codexNamespace;
     for (const text of deferredTexts) {
       const name = listedRetrieveIdentifier(text);
       if (name) {
