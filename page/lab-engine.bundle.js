@@ -863,23 +863,67 @@
     }
     return null;
   }
-  var CODEX_DEFERRED_NAMESPACE_RE = /^[-*+]\s*(mcp__[A-Za-z0-9_.-]+):\s*Tools of\s+(.+)$/i;
-  var CCR_SERVER_NAME_RE = /(?:^|,)\s*ccr[-_]retrieve(?:\s*\(|,|\.|$)/i;
-  function codexDeferredNamespaceRetrieve(texts2) {
-    for (const text of texts2) {
-      for (const rawLine of text.split(/\r?\n/)) {
-        const match = CODEX_DEFERRED_NAMESPACE_RE.exec(rawLine.trim());
-        if (!match) continue;
-        if (!CCR_SERVER_NAME_RE.test(match[2])) continue;
-        const namespace = match[1];
-        const qualified = `${namespace}__ccr_retrieve__${CCR_RETRIEVE_TOOL_NAME}`;
-        return {
-          toolName: qualified,
-          callHint: `use ToolSearch to load the \`${qualified}\` tool (the \`${CCR_RETRIEVE_TOOL_NAME}\` tool of server \`ccr-retrieve\`), then call it with the hash`
-        };
+  var CODEX_DEFERRED_NAMESPACE_RE = /^-\s+(mcp__[A-Za-z0-9_.-]+)(?::\s*(.*))?$/;
+  var CCR_SERVER_ENTRY_RE = /^\s*ccr[-_]retrieve(?:\s*\(.*\))?\s*$/;
+  function namespaceListsCcrServer(list) {
+    const entries = [];
+    let start = 0;
+    let depth = 0;
+    for (let i = 0; i < list.length; i++) {
+      const char = list[i];
+      if (char === "(") depth++;
+      if (char === ")") depth--;
+      if (depth < 0) return false;
+      if (char === "," && depth === 0) {
+        entries.push(list.slice(start, i));
+        start = i + 1;
       }
     }
-    return null;
+    if (depth !== 0) return false;
+    entries.push(list.slice(start));
+    return entries.some((entry) => CCR_SERVER_ENTRY_RE.test(entry));
+  }
+  function codexDeferredNamespaceRetrieve(body) {
+    if (!Array.isArray(body?.input)) return null;
+    const texts2 = contractTexts({ input: body.input.filter((item) => item?.role === "developer") });
+    const namespaces = /* @__PURE__ */ new Set();
+    for (const text of texts2) {
+      let section = null;
+      for (const rawLine of text.split(/\r?\n/)) {
+        const line = rawLine.trim();
+        if (line === "Deferred tool namespaces:") {
+          namespaces.clear();
+          section = "available";
+          continue;
+        }
+        if (line === "Added deferred tool namespaces:") {
+          section = "available";
+          continue;
+        }
+        if (line === "Removed deferred tool namespaces:") {
+          section = "removed";
+          continue;
+        }
+        if (line === "No deferred tool namespaces remain." || section && /^\.\.\. \d+ additional namespaces omitted\.$/.test(line)) {
+          namespaces.clear();
+        }
+        if (!line.startsWith("- ")) section = null;
+        if (!section) continue;
+        const match = CODEX_DEFERRED_NAMESPACE_RE.exec(line);
+        if (!match) continue;
+        const [, namespace2, description7 = ""] = match;
+        namespaces.delete(namespace2);
+        const servers = /^Tools of\s+(.+)$/.exec(description7);
+        if (section === "available" && servers && namespaceListsCcrServer(servers[1])) namespaces.add(namespace2);
+      }
+    }
+    const [namespace] = namespaces;
+    if (!namespace) return null;
+    const qualified = `${namespace}__ccr_retrieve__${CCR_RETRIEVE_TOOL_NAME}`;
+    return {
+      toolName: qualified,
+      callHint: `use ToolSearch to load the \`${qualified}\` tool (the \`${CCR_RETRIEVE_TOOL_NAME}\` tool of server \`ccr-retrieve\`), then call it with the hash`
+    };
   }
   function routedMcpRetrieve(body, texts2) {
     const findCaller = (tools) => {
@@ -953,8 +997,6 @@
     const deferredTexts = texts2.map((text) => text.replace(/<mcp_servers>[\s\S]*?(?:<\/mcp_servers>|$)/g, ""));
     const hasDeferredMarker = deferredTexts.some((text) => DEFERRED_MARKER_RE.test(text));
     if (!hasDeferredMarker) return null;
-    const codexNamespace = codexDeferredNamespaceRetrieve(deferredTexts);
-    if (codexNamespace) return codexNamespace;
     for (const text of deferredTexts) {
       const name = listedRetrieveIdentifier(text);
       if (name) {
@@ -970,7 +1012,7 @@
     if (callerSupportsDirectRetrieve(body)) return { mode: "direct" };
     const indirect = callerReachesRetrieveIndirectly(body, agent);
     if (indirect) return { mode: "indirect", callHint: indirect.callHint };
-    const deferred = callerAdvertisesDeferredRetrieve(body);
+    const deferred = callerAdvertisesDeferredRetrieve(body) || ((agent || "").trim().toLowerCase() === "codex" ? codexDeferredNamespaceRetrieve(body) : null);
     if (deferred) return { mode: "deferred", callHint: deferred.callHint, toolName: deferred.toolName };
     return { mode: "none" };
   }

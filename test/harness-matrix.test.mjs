@@ -91,6 +91,14 @@ const CODEX_NAMESPACE_SUMMARY = `Deferred tool namespaces:
 - mcp__magpie: Tools of ccr-retrieve, exa (Web search and code search built for agents), rea (REA provides reverse-engineering tools for local artifacts).
 - mcp__node_repl: Use \`js\` for \`node_repl\` execution with persistent, redeclarable top-level bindings.`
 
+const CODEX_QUALIFIED_RETRIEVE = "mcp__magpie__ccr_retrieve__omniroute_ccr_retrieve"
+
+function codexSummaryBody(text, role = "developer") {
+  const body = contentBody("responses")
+  body.input.unshift({ type: "message", role, content: [{ type: "input_text", text }] })
+  return body
+}
+
 // Synthetic lazy-MCP contract: installed Antigravity exposes call_mcp_tool and
 // caches this schema under mcp/ccr-retrieve/; live captures currently omit it.
 const ANTIGRAVITY_SYSTEM = `<mcp_servers>
@@ -159,8 +167,8 @@ function antigravityContract(text = ANTIGRAVITY_SYSTEM, role = "system", tools =
   return body
 }
 
-function fixture(name, body, agent, expected, protocol) {
-  return { name, body, agent, expected, protocol }
+function fixture(name, body, agent, expected, protocol, expectedTool) {
+  return { name, body, agent, expected, protocol, expectedTool }
 }
 
 const FIXTURES = [
@@ -360,29 +368,81 @@ const FIXTURES = [
   ),
   fixture(
     "codex (deferred namespace summary lists ccr-retrieve server)",
-    {
-      ...contentBody("responses"),
-      input: [
-        { type: "message", role: "developer", content: [{ type: "input_text", text: CODEX_NAMESPACE_SUMMARY }] },
-        ...contentBody("responses").input,
-      ],
-    },
-    "codex", "deferred", "responses"
+    codexSummaryBody(CODEX_NAMESPACE_SUMMARY),
+    "codex", "deferred", "responses", CODEX_QUALIFIED_RETRIEVE
   ),
   fixture(
     "codex (deferred namespace summary without ccr-retrieve stays none)",
-    {
-      ...contentBody("responses"),
-      input: [
-        {
-          type: "message",
-          role: "developer",
-          content: [{ type: "input_text", text: CODEX_NAMESPACE_SUMMARY.replace("Tools of ccr-retrieve, exa", "Tools of exa") }],
-        },
-        ...contentBody("responses").input,
-      ],
-    },
+    codexSummaryBody(CODEX_NAMESPACE_SUMMARY.replace("Tools of ccr-retrieve, exa", "Tools of exa")),
     "codex", "none", "responses"
+  ),
+  fixture(
+    "codex (CCR server follows a description with commas)",
+    codexSummaryBody("Deferred tool namespaces:\n- mcp__magpie: Tools of exa (Search (web, code), index), ccr-retrieve"),
+    "codex", "deferred", "responses", CODEX_QUALIFIED_RETRIEVE
+  ),
+  fixture(
+    "codex (similar server name stays none)",
+    codexSummaryBody("Deferred tool namespaces:\n- mcp__magpie: Tools of ccr-retrieve.status (Health)"),
+    "codex", "none", "responses"
+  ),
+  fixture(
+    "codex (CCR mentioned in a different server description stays none)",
+    codexSummaryBody("Deferred tool namespaces:\n- mcp__magpie: Tools of exa (Indexes docs, ccr-retrieve, and notes)"),
+    "codex", "none", "responses"
+  ),
+  fixture(
+    "codex (namespace row outside the section stays none)",
+    codexSummaryBody("Deferred tool namespaces:\n- mcp__context7: Library documentation\n\nExamples:\n- mcp__magpie: Tools of ccr-retrieve"),
+    "codex", "none", "responses"
+  ),
+  fixture(
+    "codex (namespace summary in user text stays none)",
+    codexSummaryBody(CODEX_NAMESPACE_SUMMARY, "user"),
+    "codex", "none", "responses"
+  ),
+  fixture(
+    "codex (namespace removed after the initial summary stays none)",
+    (() => {
+      const body = codexSummaryBody(CODEX_NAMESPACE_SUMMARY)
+      body.input.splice(1, 0, {
+        type: "message", role: "developer", content: [{
+          type: "input_text",
+          text: "Removed deferred tool namespaces:\n- mcp__magpie: Tools of ccr-retrieve\nNo deferred tool namespaces remain.",
+        }],
+      })
+      return body
+    })(),
+    "codex", "none", "responses"
+  ),
+  fixture(
+    "codex (namespace update without CCR supersedes the initial summary)",
+    (() => {
+      const body = codexSummaryBody(CODEX_NAMESPACE_SUMMARY)
+      body.input.splice(1, 0, {
+        type: "message", role: "developer", content: [{
+          type: "input_text",
+          text: "Added deferred tool namespaces:\n- mcp__magpie: Tools of exa (Search)",
+        }],
+      })
+      return body
+    })(),
+    "codex", "none", "responses"
+  ),
+  fixture(
+    "t3code (Codex namespace summary does not enable retrieval)",
+    codexSummaryBody(CODEX_NAMESPACE_SUMMARY),
+    "t3code", "none", "responses"
+  ),
+  fixture(
+    "claude (explicit retrieve identifier still wins over namespace summary)",
+    { ...contentBody("anthropic"), system: DEFERRED_SYSTEM + "\n\n" + CODEX_NAMESPACE_SUMMARY },
+    "claude", "deferred", "anthropic", "mcp__ccr-retrieve__omniroute_ccr_retrieve"
+  ),
+  fixture(
+    "codex (explicit retrieve identifier still wins over namespace summary)",
+    codexSummaryBody(DEFERRED_SYSTEM + "\n\n" + CODEX_NAMESPACE_SUMMARY),
+    "codex", "deferred", "responses", "mcp__ccr-retrieve__omniroute_ccr_retrieve"
   ),
   fixture(
     "codex (input user text cannot advertise retrieve)",
@@ -525,6 +585,9 @@ export async function run() {
   for (const f of FIXTURES) {
     const got = detectRetrieveCapability(f.body, f.agent)
     check(`H-01 ${f.name} → ${f.expected}`, got.mode === f.expected, `got ${got.mode}`)
+    if (f.expectedTool) {
+      check(`H-01 ${f.name} toolName`, got.toolName === f.expectedTool, `got ${got.toolName}`)
+    }
   }
 
   // ── H-02 延迟清单必须逐行出现，正文里的提及不算能力 ─────────────────────
@@ -651,6 +714,11 @@ export async function run() {
     check(`H-03 ${f.name} 省字节 > 0`, JSON.stringify(body).length < beforeText.length)
     // marker 只有配上取回说明才可兑现（responses 落在 instructions，anthropic 落在 system）。
     check(`H-03 ${f.name} marker 可兑现`, JSON.stringify(body).includes("[CCR protocol]"))
+    if (f.expectedTool) {
+      const instruction = f.protocol === "responses" ? body.instructions : body.system
+      const hint = "use ToolSearch to load the `" + f.expectedTool + "` tool"
+      check(`H-03 ${f.name} 取回说明使用正确工具名`, instruction?.includes(hint))
+    }
     if ((f.agent === "antigravity" || f.agent === "agy") && f.expected === "deferred" && f.name.includes("live")) {
       // gemini 落在 systemInstruction，chat 落在 messages 的 system。
       const injected = f.protocol === "gemini"
@@ -691,6 +759,33 @@ export async function run() {
       `H-05 ${f.name} 两个引擎的直接判定一致`,
       dedup.callerSupportsCcrRetrieve(f.body) === direct
     )
+  }
+
+  // The experimental fuzzy pass shares the gate and must preserve text on a rejected summary.
+  {
+    const first = "alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima mike november oscar papa quebec romeo sierra tango"
+    const second = first.replace("kilo", "kiloX")
+    const options = { fuzzy: { enabled: true, minJaccard: 0.7 } }
+    const makeBody = (text) => {
+      const body = codexSummaryBody(text)
+      body.input[1].content[0].text = first
+      body.input[3].content[0].text = second
+      return body
+    }
+    const supported = makeBody(CODEX_NAMESPACE_SUMMARY)
+    const supportedCtx = { agent: "codex", protocol: "responses", state: {} }
+    check("H-05 Codex 摘要可让 fuzzy 写入可还原原文",
+      dedup.apply(supported, supportedCtx, options) &&
+      supportedCtx.state.sessionDedup?.fuzzyCount === 1 &&
+      Object.values(supportedCtx.state.sessionDedup.map).includes(second))
+
+    const unrelated = makeBody("Deferred tool namespaces:\n- mcp__magpie: Tools of ccr-retrieve.status (Health)")
+    for (const [body, agent] of [[unrelated, "codex"], [makeBody(CODEX_NAMESPACE_SUMMARY), "t3code"]]) {
+      const original = JSON.stringify(body)
+      check(`H-05 ${agent} 无取回能力时 fuzzy 保留原文`,
+        !dedup.apply(body, { agent, protocol: "responses", state: {} }, options) &&
+        JSON.stringify(body) === original)
+    }
   }
 
   // ── H-06 管线端到端：claude-deferred 必须真的压 ──────────────────────────

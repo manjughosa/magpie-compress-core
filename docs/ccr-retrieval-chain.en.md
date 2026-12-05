@@ -45,7 +45,7 @@ mcp/ccr-retrieve-server.mjs (stdio MCP, zero dependencies)
 |:--|:--|:--|
 | `direct` | A retrieve definition in current `tools[]` or in `tools[]` of root `input` items typed `tool_search_output`, including namespaced functions | Claude Code (older versions), Copilot, Codex |
 | `indirect` | There is a code tool (eval/execute/…) and the agent is in the `INDIRECT_CALL_HINTS` allowlist (a **declaration heuristic, not proof of reachability**) | omp / pi / opencode |
-| `deferred` | system/instructions mention "deferred tools / ToolSearch", and the tool name appears **on its own line** | Claude Code 2.1.3xx (deferred MCP tool loading) |
+| `deferred` | A trusted ToolSearch manifest explicitly lists the tool, or native Codex supplies a current namespace summary that lists the CCR server | Claude Code 2.1.3xx, native Codex |
 | `none` | None of the above hold | hindsight, clients without retrieve installed |
 
 `deferred` was added on 2026-11-04: Claude Code moved MCP tools out of `tools[]` into a
@@ -72,11 +72,13 @@ Three additions on 2026-11-12:
   (the stdio command) in the Library: the sync rewrites each agent's configuration from it
   and survives later syncs. Whether each client is actually repaired must be verified
   independently; a code-side fix is not proof of it.
-- **Loaded native Codex definitions**: read `tools[]` in root `input` items with
-  `type:"tool_search_output"`, including functions within `type:"namespace"`. Before the CCR
-  definition loads the mode remains `none`; afterward it is `direct`. Namespace names, user text
-  and ordinary tool output do not establish callable functions. A native call retrieved the exact
-  6209-character original; regressions cover the transition and forged declarations.
+- **Native Codex tool discovery** reads loaded definitions from `tools[]` in root `input`
+  items with `type:"tool_search_output"`, including namespaced functions. They qualify as `direct`.
+  If the existing checks find no route, a Responses developer summary can qualify as `deferred`
+  for the `codex` agent. The CCR server must appear as a complete entry in the top-level
+  `Tools of` list, and later updates can remove that entry.
+  The gate returns `none` without a recognized declaration. User text and ordinary tool
+  output stay outside the gate. An earlier native call retrieved the exact 6209-character original.
   See the official [Tool search contract](https://developers.openai.com/api/docs/guides/tools-tool-search).
 
 All of the above is only the **gate**; an actual retrieval needs the caller to call the
