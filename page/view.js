@@ -299,7 +299,7 @@
   }
 
   var NOTE_EN = {
-    ccr: "Scope note: ccr could handle larger blocks, but investigation confirmed that replacing tool output with retrieval markers breaks the agent tool loop; tool-output compression is intentionally excluded from ccr and not merged into compress-core.",
+    ccr: "CCR replaces text blocks that meet its size thresholds in historical user/assistant messages with references that retrieve the originals. System instructions and tool output are excluded, and the current turn is protected by default. Do not simultaneously use other tools or plugins that compress, summarize, or replace the same historical messages with pointers. Choose one solution for that content. Repeated rewriting may invalidate references or retrieval paths and prevent full recovery of the original text.",
     rtk: "Do not enable this together with Magpie's official RTK compression: both process tool output, the same block gets rewritten twice, savings do not double, and failures become hard to attribute. Turn the official one off if you enable this.",
   }
 

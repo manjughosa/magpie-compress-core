@@ -130,7 +130,9 @@ export async function run() {
     const enCard = view.cards({ ccr: true }, {}, "en")[0]
     check("view: English field label", enCard.fields[0].label === "Minimum block bytes", enCard.fields[0].label)
     check("view: English field description", enCard.fields[0].description.indexOf("UTF-8") >= 0)
-    check("view: English note", enCard.note.indexOf("Scope note") === 0)
+    check("view: English CCR scope and overlap warning",
+      enCard.note.includes("historical user/assistant messages") &&
+      enCard.note.includes("Do not simultaneously use other tools or plugins"))
     const zhCard = view.cards({ ccr: true }, {}, "zh")[0]
     check("view: Chinese card preserved", zhCard.why.indexOf("内容寻址") >= 0 && zhCard.fields[0].label === "最小块字节")
   }

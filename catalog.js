@@ -72,7 +72,7 @@ export const ENGINES = [
     description:
       "Lossless — replaces large repeated/contiguous blocks with content-addressed references instead of deleting them; the original content stays retrievable.",
     why: "把大的重复或连续块换成内容寻址引用，原文仍可取回。",
-    note: "范围说明：CCR 原本可以处理更大的文本块，但调研确认，把工具输出换成取回标记会打断 agent 的工具调用循环；因此工具输出压缩已从 CCR 的范围中切掉，不合并进 compress-core。",
+    note: "CCR 处理历史 user/assistant 消息中达到大小阈值的文本块，将其换成可取回原文的引用；system 指令与工具输出除外，默认保护当前轮。请勿同时使用其他会对同一批历史消息进行压缩、摘要或指针替换的工具或插件，同一份内容请选择一套方案。重复改写可能使引用或取回链路失效，导致原文无法完整恢复。",
     stackPriority: 4,
     lossy: false,
     cacheImpact: "low",
