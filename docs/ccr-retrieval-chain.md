@@ -37,7 +37,7 @@ mcp/ccr-retrieve-server.mjs（stdio MCP，零依赖）
 |:--|:--|:--|
 | `direct` | 当前 `tools[]`，或根 `input[]` 中 `type:"tool_search_output"` 的 `tools[]`，含 retrieve 定义；支持 `namespace` 内函数 | Claude Code（旧版）、Copilot、Codex |
 | `indirect` | 有 code tool（eval/execute/…）且 agent 在 `INDIRECT_CALL_HINTS` 白名单（**按声明推断的启发式，不是能取回的证明**） | omp / pi / opencode |
-| `deferred` | system/instructions 里有“deferred tools / ToolSearch”说明，且工具名**单独成行** | Claude Code 2.1.3xx（MCP 工具延迟加载） |
+| `deferred` | 可信的 ToolSearch 清单明确列出工具名；原生 Codex 也可使用其当前命名空间摘要 | Claude Code 2.1.3xx、原生 Codex |
 | `none` | 以上都不成立 | hindsight、未装 retrieve 的客户端 |
 
 `deferred` 是 2026-11-04 补的：Claude Code 把 MCP 工具从 `tools[]` 移到 system 的
@@ -58,9 +58,11 @@ ToolSearch 清单，只查 `tools[]` 的门控会静默变成 `no_retrieve_tool`
   宿主上 `/mcp/run/ccr-retrieve` 返回 404（网关运行门控没把 server 派给该 agent），推荐把
   Library 里的 ccr-retrieve 设为 direct（stdio 命令）：同步会据此重写 agent 配置，比手改
   `config.toml` 耐久。客户端是否已修要单独验证，不能从代码侧修好推断。
-- **原生 Codex 加载后的定义**：读取根 `input[]` 中 `type:"tool_search_output"` 项的
-  `tools[]`，并识别 `type:"namespace"` 下的函数定义。首轮未加载 CCR 时仍为 `none`，
-  加载后为 `direct`；namespace 组名、用户正文和普通工具输出都不代表可调用函数。
+- **原生 Codex 工具发现**：根 `input[]` 中 `type:"tool_search_output"` 项的
+  `tools[]` 可声明已加载的函数，包括 `type:"namespace"` 下的函数，此时为 `direct`。
+  当现有取回判定未命中时，只有 `codex` 的 Responses developer 摘要能启用新分支。
+  当前摘要必须在 `Tools of` 的顶层列表中完整列出 CCR 服务，且后续更新未移除该条目，才判为 `deferred`。
+  缺少可识别声明时保留 `none`，用户正文和普通工具输出不参与判定。
   原生调用已逐字取回 6209 字符原文；回归覆盖加载前后状态及伪造声明的负例。
   结构依据官方 [Tool search](https://developers.openai.com/api/docs/guides/tools-tool-search)。
 
