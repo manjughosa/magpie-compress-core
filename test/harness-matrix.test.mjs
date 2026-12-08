@@ -92,10 +92,27 @@ const CODEX_NAMESPACE_SUMMARY = `Deferred tool namespaces:
 - mcp__node_repl: Use \`js\` for \`node_repl\` execution with persistent, redeclarable top-level bindings.`
 
 const CODEX_QUALIFIED_RETRIEVE = "mcp__magpie__ccr_retrieve__omniroute_ccr_retrieve"
+const CODEX_STANDALONE_SUMMARY = "Deferred tool namespaces:\n- mcp__ccr_retrieve"
+const CODEX_STANDALONE_RETRIEVE = "mcp__ccr_retrieve__omniroute_ccr_retrieve"
 
 function codexSummaryBody(text, role = "developer") {
   const body = contentBody("responses")
   body.input.unshift({ type: "message", role, content: [{ type: "input_text", text }] })
+  return body
+}
+
+function codexStandaloneBody(text = CODEX_STANDALONE_SUMMARY, role = "developer") {
+  const body = codexSummaryBody(text, role)
+  body.tools = [{ type: "tool_search", execution: "client" }]
+  return body
+}
+
+function codexStandaloneIncrementalBody(role = "developer") {
+  const body = codexSummaryBody(CODEX_STANDALONE_SUMMARY)
+  body.input.unshift({
+    type: "additional_tools", role,
+    tools: [{ type: "namespace", name: "mcp__fixtures", tools: [{ type: "function", name: "health" }] }],
+  })
   return body
 }
 
@@ -370,6 +387,56 @@ const FIXTURES = [
     "codex (deferred namespace summary lists ccr-retrieve server)",
     codexSummaryBody(CODEX_NAMESPACE_SUMMARY),
     "codex", "deferred", "responses", CODEX_QUALIFIED_RETRIEVE
+  ),
+  fixture(
+    "codex (standalone CCR namespace with client ToolSearch)",
+    codexStandaloneBody(),
+    "codex", "deferred", "responses", CODEX_STANDALONE_RETRIEVE
+  ),
+  fixture(
+    "codex (standalone CCR namespace with incremental tools)",
+    codexStandaloneIncrementalBody(),
+    "codex", "deferred", "responses", CODEX_STANDALONE_RETRIEVE
+  ),
+  fixture(
+    "codex (incremental tool declaration from the user stays none)",
+    codexStandaloneIncrementalBody("user"),
+    "codex", "none", "responses"
+  ),
+  fixture(
+    "codex (incremental tools do not override server ToolSearch)",
+    { ...codexStandaloneIncrementalBody(), tools: [{ type: "tool_search", execution: "server" }] },
+    "codex", "none", "responses"
+  ),
+  fixture(
+    "codex (standalone CCR namespace without client ToolSearch stays none)",
+    { ...codexStandaloneBody(), tools: [{ type: "tool_search", execution: "server" }] },
+    "codex", "none", "responses"
+  ),
+  fixture(
+    "codex (similar or described standalone namespace stays none)",
+    codexStandaloneBody(CODEX_STANDALONE_SUMMARY.replace("- mcp__ccr_retrieve", "- mcp__ccr_retrieve_docs\n- mcp__ccr_retrieve: Unrelated tools")),
+    "codex", "none", "responses"
+  ),
+  fixture(
+    "codex (standalone namespace in user text stays none)",
+    codexStandaloneBody(CODEX_STANDALONE_SUMMARY, "user"),
+    "codex", "none", "responses"
+  ),
+  fixture(
+    "codex (removed standalone namespace stays none)",
+    codexStandaloneBody(CODEX_STANDALONE_SUMMARY + "\n\nRemoved deferred tool namespaces:\n- mcp__ccr_retrieve"),
+    "codex", "none", "responses"
+  ),
+  fixture(
+    "codex (truncated standalone summary stays none)",
+    codexStandaloneBody(CODEX_STANDALONE_SUMMARY + "\n... 2 additional namespaces omitted."),
+    "codex", "none", "responses"
+  ),
+  fixture(
+    "t3code (standalone Codex namespace stays none)",
+    codexStandaloneBody(),
+    "t3code", "none", "responses"
   ),
   fixture(
     "codex (deferred namespace summary without ccr-retrieve stays none)",

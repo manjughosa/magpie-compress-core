@@ -161,13 +161,15 @@ function listedRetrieveIdentifier(text) {
   return null
 }
 
-// Codex 原生 ToolSearch 的命名空间摘要只写 server 名，不写工具全名：
+// Codex 原生 ToolSearch 的命名空间摘要不写工具全名：
 //   Deferred tool namespaces:
 //   - mcp__magpie: Tools of ccr-retrieve, exa (...), rea (...)
-// 这一行说明 ccr-retrieve 这个 server 已挂在命名空间下；工具全名按
-// Codex 的 <namespace>__<server>__<tool> 规则还原，供调用提示使用。
+//   - mcp__ccr_retrieve
+// 聚合工具按 <namespace>__<server>__<tool> 还原；独立 MCP 服务只需
+// <namespace>__<tool>，并要求客户端 ToolSearch 或 Codex 增量工具声明。
 const CODEX_DEFERRED_NAMESPACE_RE = /^-\s+(mcp__[A-Za-z0-9_.-]+)(?::\s*(.*))?$/
 const CCR_SERVER_ENTRY_RE = /^\s*ccr[-_]retrieve(?:\s*\(.*\))?\s*$/
+const STANDALONE_CCR_NAMESPACE = "mcp__ccr_retrieve"
 
 function namespaceListsCcrServer(list) {
   const entries = []
@@ -190,8 +192,14 @@ function namespaceListsCcrServer(list) {
 
 function codexDeferredNamespaceRetrieve(body) {
   if (!Array.isArray(body?.input)) return null
+  const tools = Array.isArray(body.tools) ? body.tools : []
+  const hasClientToolSearch = tools.some(tool => tool?.type === "tool_search" && tool.execution === "client")
+  // Codex with incremental tools can omit root tools while still advertising searchable namespaces.
+  const hasIncrementalTools = tools.length === 0 && body.input.some(item =>
+    item?.type === "additional_tools" && item.role === "developer" && Array.isArray(item.tools) &&
+    item.tools.some(tool => tool?.type === "namespace" && Array.isArray(tool.tools) && tool.tools.length > 0))
   const texts = contractTexts({ input: body.input.filter(item => item?.role === "developer") })
-  const namespaces = new Set()
+  const namespaces = new Map()
   for (const text of texts) {
     let section = null
     for (const rawLine of text.split(/\r?\n/)) {
@@ -220,13 +228,17 @@ function codexDeferredNamespaceRetrieve(body) {
       if (!match) continue
       const [, namespace, description = ""] = match
       namespaces.delete(namespace)
+      if (section !== "available") continue
       const servers = /^Tools of\s+(.+)$/.exec(description)
-      if (section === "available" && servers && namespaceListsCcrServer(servers[1])) namespaces.add(namespace)
+      if (servers && namespaceListsCcrServer(servers[1])) {
+        namespaces.set(namespace, `${namespace}__ccr_retrieve__${CCR_RETRIEVE_TOOL_NAME}`)
+      } else if (namespace === STANDALONE_CCR_NAMESPACE && description === "" && (hasClientToolSearch || hasIncrementalTools)) {
+        namespaces.set(namespace, `${namespace}__${CCR_RETRIEVE_TOOL_NAME}`)
+      }
     }
   }
-  const [namespace] = namespaces
-  if (!namespace) return null
-  const qualified = `${namespace}__ccr_retrieve__${CCR_RETRIEVE_TOOL_NAME}`
+  const [qualified] = namespaces.values()
+  if (!qualified) return null
   return {
     toolName: qualified,
     callHint: `use ToolSearch to load the \`${qualified}\` tool (the \`${CCR_RETRIEVE_TOOL_NAME}\` tool of server \`ccr-retrieve\`), then call it with the hash`,

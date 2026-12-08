@@ -865,6 +865,7 @@
   }
   var CODEX_DEFERRED_NAMESPACE_RE = /^-\s+(mcp__[A-Za-z0-9_.-]+)(?::\s*(.*))?$/;
   var CCR_SERVER_ENTRY_RE = /^\s*ccr[-_]retrieve(?:\s*\(.*\))?\s*$/;
+  var STANDALONE_CCR_NAMESPACE = "mcp__ccr_retrieve";
   function namespaceListsCcrServer(list) {
     const entries = [];
     let start = 0;
@@ -885,8 +886,11 @@
   }
   function codexDeferredNamespaceRetrieve(body) {
     if (!Array.isArray(body?.input)) return null;
+    const tools = Array.isArray(body.tools) ? body.tools : [];
+    const hasClientToolSearch = tools.some((tool) => tool?.type === "tool_search" && tool.execution === "client");
+    const hasIncrementalTools = tools.length === 0 && body.input.some((item) => item?.type === "additional_tools" && item.role === "developer" && Array.isArray(item.tools) && item.tools.some((tool) => tool?.type === "namespace" && Array.isArray(tool.tools) && tool.tools.length > 0));
     const texts2 = contractTexts({ input: body.input.filter((item) => item?.role === "developer") });
-    const namespaces = /* @__PURE__ */ new Set();
+    const namespaces = /* @__PURE__ */ new Map();
     for (const text of texts2) {
       let section = null;
       for (const rawLine of text.split(/\r?\n/)) {
@@ -911,15 +915,19 @@
         if (!section) continue;
         const match = CODEX_DEFERRED_NAMESPACE_RE.exec(line);
         if (!match) continue;
-        const [, namespace2, description7 = ""] = match;
-        namespaces.delete(namespace2);
+        const [, namespace, description7 = ""] = match;
+        namespaces.delete(namespace);
+        if (section !== "available") continue;
         const servers = /^Tools of\s+(.+)$/.exec(description7);
-        if (section === "available" && servers && namespaceListsCcrServer(servers[1])) namespaces.add(namespace2);
+        if (servers && namespaceListsCcrServer(servers[1])) {
+          namespaces.set(namespace, `${namespace}__ccr_retrieve__${CCR_RETRIEVE_TOOL_NAME}`);
+        } else if (namespace === STANDALONE_CCR_NAMESPACE && description7 === "" && (hasClientToolSearch || hasIncrementalTools)) {
+          namespaces.set(namespace, `${namespace}__${CCR_RETRIEVE_TOOL_NAME}`);
+        }
       }
     }
-    const [namespace] = namespaces;
-    if (!namespace) return null;
-    const qualified = `${namespace}__ccr_retrieve__${CCR_RETRIEVE_TOOL_NAME}`;
+    const [qualified] = namespaces.values();
+    if (!qualified) return null;
     return {
       toolName: qualified,
       callHint: `use ToolSearch to load the \`${qualified}\` tool (the \`${CCR_RETRIEVE_TOOL_NAME}\` tool of server \`ccr-retrieve\`), then call it with the hash`

@@ -61,7 +61,10 @@ ToolSearch 清单，只查 `tools[]` 的门控会静默变成 `no_retrieve_tool`
 - **原生 Codex 工具发现**：根 `input[]` 中 `type:"tool_search_output"` 项的
   `tools[]` 可声明已加载的函数，包括 `type:"namespace"` 下的函数，此时为 `direct`。
   当现有取回判定未命中时，只有 `codex` 的 Responses developer 摘要能启用新分支。
-  当前摘要必须在 `Tools of` 的顶层列表中完整列出 CCR 服务，且后续更新未移除该条目，才判为 `deferred`。
+  聚合命名空间须在 `Tools of` 的顶层列表中完整列出 CCR 服务。独立服务的摘要行
+  `- mcp__ccr_retrieve` 须与 `tools[]` 中由客户端执行的 `tool_search` 同时出现，
+  或在没有根工具列表时，与 developer 的增量 `additional_tools` 命名空间声明同时出现。
+  摘要后续移除该条目或出现截断时，这条路径失效。
   缺少可识别声明时保留 `none`，用户正文和普通工具输出不参与判定。
   原生调用已逐字取回 6209 字符原文；回归覆盖加载前后状态及伪造声明的负例。
   结构依据官方 [Tool search](https://developers.openai.com/api/docs/guides/tools-tool-search)。
