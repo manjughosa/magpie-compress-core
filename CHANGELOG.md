@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.17 — 2026-12-13
+
+- **Size-skip hook reply**: when `runPipeline()` marks a request as `tooLarge`, `observability.hooks.js` now preserves size-skip telemetry, stats, optional capture handling, and `onResponse` correlation, then returns `undefined` before `Object.assign()` and `ctx.report()`. This prevents echoing oversized bodies back over Magpie's 32 MiB plugin-host reply limit. Thanks to arrry-07 for the report, host measurements, and isolated repro (#8).
+- **Regression coverage**: add hook-boundary tests in `test/observability.test.mjs` (`OBS-18`) covering low-`maxBytes` size skip (`undefined` return + preserved `tooLarge` telemetry + `onResponse` correlation) alongside an ordinary under-limit compression control.
+
 ## 0.5.16 — 2026-12-09
 
 - **Codex CCR retrieval**: recognize the standalone `mcp__ccr_retrieve` namespace in Codex's deferred tool summary when the request provides client ToolSearch or developer incremental tool declarations. This lets eligible history fold before the retrieve tool is loaded. Aggregated Magpie declarations and already-loaded tools keep their existing paths.
