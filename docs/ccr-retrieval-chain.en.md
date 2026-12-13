@@ -75,8 +75,10 @@ Three additions on 2026-11-12:
 - **Native Codex tool discovery** reads loaded definitions from `tools[]` in root `input`
   items with `type:"tool_search_output"`, including namespaced functions. They qualify as `direct`.
   If the existing checks find no route, a Responses developer summary can qualify as `deferred`
-  for the `codex` agent. The CCR server must appear as a complete entry in the top-level
-  `Tools of` list, and later updates can remove that entry.
+  for the `codex` agent. An aggregate namespace must list the complete CCR server in
+  its top-level `Tools of` list. A standalone `- mcp__ccr_retrieve` row requires a
+  client-executed `tool_search` in `tools[]` or, when there are no root tools, a developer
+  `additional_tools` namespace declaration. Removal or truncation invalidates the summary route.
   The gate returns `none` without a recognized declaration. User text and ordinary tool
   output stay outside the gate. An earlier native call retrieved the exact 6209-character original.
   See the official [Tool search contract](https://developers.openai.com/api/docs/guides/tools-tool-search).

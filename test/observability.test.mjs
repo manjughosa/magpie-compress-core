@@ -305,4 +305,81 @@ export async function run() {
     assert.ok(!JSON.stringify(stats).includes(secretMarker), "stats.json must never carry prompt text")
     check("OBS-16 未命中请求复用 SHA-256，stats.json 含只读 CCR 状态且无正文", true)
   }
+  // OBS-18: when runPipeline() skips for size (tooLarge), onRequest must return
+  // undefined without reporting "ready" or echoing the full body back over the
+  // plugin host reply channel, while still keeping tooLarge telemetry and
+  // onResponse correlation intact and leaving ordinary compression unchanged.
+  {
+    const dir = await mkdtemp(join(tmpdir(), "compress-core-too-large-hook-"))
+    const savedDataDir = process.env.COMPRESS_CORE_DATA_DIR
+    process.env.COMPRESS_CORE_DATA_DIR = dir
+    try {
+      const bigText = "line with extra spaces\n\n\n\n".repeat(40)
+      const body = { model: "too-large-hook", messages: [{ role: "user", content: bigText }] }
+      const beforeJson = JSON.stringify(body)
+      const reports = []
+      const ctx = {
+        protocol: "chat",
+        model: "too-large-hook",
+        agent: "node-test",
+        session: "too-large-session",
+        origin: "local",
+        state: {},
+        report: (...args) => reports.push(args),
+        options: {
+          ...allOff,
+          strategies: { ...allOff.strategies, lite: true },
+          maxBytes: 200,
+          telemetry: { enabled: true, samples: false },
+          capture: false,
+        },
+      }
+      const res = await hooks.onRequest(body, ctx)
+      assert.equal(res, undefined)
+      assert.equal(JSON.stringify(body), beforeJson)
+      assert.equal(reports.length, 0)
+      assert.ok(typeof ctx.state.magpieCompressCoreRequestId === "string" && ctx.state.magpieCompressCoreRequestId.length > 0)
+      const reqId = ctx.state.magpieCompressCoreRequestId
+      await hooks.onResponse({}, { ...ctx, success: true })
+      const events = await readEvents()
+      const req = events.find((e) => e.type === "request" && e.id === reqId)
+      assert.ok(req, "tooLarge request telemetry must be persisted")
+      assert.equal(req.tooLarge, true)
+      assert.equal(req.maxBytes, 200)
+      assert.equal(req.savedBytes, 0)
+      assert.ok(req.strategies.every((s) => s.status === "skipped" && s.reason === "body_too_large"))
+      const resp = events.find((e) => e.type === "response" && e.id === reqId)
+      assert.ok(resp && resp.success === true, "onResponse correlation must remain intact")
+
+      const normalBody = { model: "under-limit-hook", messages: [{ role: "user", content: bigText }] }
+      const normalBefore = JSON.stringify(normalBody)
+      const normalReports = []
+      const normalCtx = {
+        protocol: "chat",
+        model: "under-limit-hook",
+        agent: "node-test",
+        session: "under-limit-session",
+        origin: "local",
+        state: {},
+        report: (...args) => normalReports.push(args),
+        options: {
+          ...allOff,
+          strategies: { ...allOff.strategies, lite: true },
+          maxBytes: 100_000,
+          telemetry: { enabled: true, samples: false },
+          capture: false,
+        },
+      }
+      const normalRes = await hooks.onRequest(normalBody, normalCtx)
+      assert.notEqual(normalRes, undefined)
+      assert.ok(JSON.stringify(normalRes).length < normalBefore.length)
+      assert.equal(normalReports.length, 1)
+      assert.equal(normalReports[0][0], "ready")
+      assert.ok(normalReports[0][1] > 0)
+      check("OBS-18 超限 body 跳过时 onRequest 返回 undefined 且保留 tooLarge 遥测，常规请求仍照常压缩", true)
+    } finally {
+      if (savedDataDir === undefined) delete process.env.COMPRESS_CORE_DATA_DIR
+      else process.env.COMPRESS_CORE_DATA_DIR = savedDataDir
+    }
+  }
 }

@@ -139,6 +139,7 @@ export async function onRequest(body, ctx) {
       await flushStats(true)
     }
     ctx.state.magpieCompressCoreRequestId = record.id
+    if (record.tooLarge) return undefined
     Object.assign(body, working)
     ctx.report?.("ready", record.savedBytes)
     return body
