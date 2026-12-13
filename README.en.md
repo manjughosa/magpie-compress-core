@@ -26,30 +26,28 @@ Run in ascending `stackPriority`. Each one switches and tunes on its own.
 | `session-dedup` | Session Dedup | 3 | no | ported | Text already sent earlier in this session becomes `[dedup:ref sha=…]`; the original is recoverable from the map. |
 | `ccr` | CCR | 4 | no | ported | Large repeated or contiguous blocks become content-addressed refs; the original stays searchable. |
 | `lite` | Lite Cleanup | 5 | no | ported | Whitespace, repeated lines and formatting only — never wording. Fastest, always safe. |
-| `rtk` | RTK Tool Output | 10 | yes | ported | Strips ANSI noise, progress bars and repeated rows; keeps errors, warnings and summaries. |
+| `headroom` | Headroom (GCF) | 8 | no | upgraded | Tabular JSON becomes columnar; runs before lossy truncation and penetrates Codex/Agy CLI envelopes. |
+| `rtk` | RTK Tool Output | 10 | yes | ported | Strips ANSI noise, progress bars and repeated rows; supports all 4 protocols and CLI envelopes. |
 | `codex-responses` | Codex Tool Output | 12 | yes | ported | Conservative trimming of shell / patch / search / build output on the Responses API. |
-| `headroom` | Headroom (GCF) | 15 | no | upgraded | Tabular JSON becomes columnar; repeated constant columns are declared once, restorable from the GCF payload. |
-| `leanctx-structured` | LeanCTX Structured | 17 | yes | opt-in | CSV/TSV/YAML tool output compaction; constant values appear once, optional high-entropy column dropping, default off. |
+| `leanctx-structured` | LeanCTX Structured | 17 | yes | opt-in | CSV/TSV/YAML tool output compaction across all 4 protocols and CLI envelopes; default off. |
 | `relevance` | Relevance | 18 | yes | ported | Scores sentences against the last user message and drops the low ones; numbers, URLs, errors, code and stack lines are never dropped. |
 | `caveman` | Caveman | 20 | yes | ported | Rule-based prose compression, rule packs for 11 languages. |
 | `aggressive` | Aggressive | 30 | yes | ported | Summarise and age older turns. |
 | `llmlingua` | LLMLingua-2 | 35 | yes | unavailable | Needs an ONNX model and worker threads; cannot run inside the plugin host. |
 | `ultra` | Ultra | 40 | yes | ported | Heuristic token-level pruning, the most aggressive purely local option. |
-| `ionizer` | Ionizer | 50 | yes | ported | Sampling-based compression, deliberately lossy. |
-| `llm` | LLM Compressor | 60 | yes | optional backend | The trusted Bun host can use the existing gateway; no model configured means no-op, default off. |
-| `omniglyph` | OmniGlyph | 90 | yes | experimental opt-in | Pure JS renders ASCII user history as a 1-bit PNG; native Anthropic Claude Fable 5 only, with confirmed original-image transport and uncached input. |
+| `ionizer` | Ionizer | 50 | yes | ported | Sampling-based compression across all 4 protocols and CLI envelopes, deliberately lossy. |
+| `llm` | LLM Compressor | 60 | yes | optional backend | Configure a local gateway `provider/model` in the panel; blank model means no-op, default off. |
+| `omniglyph` | OmniGlyph | 90 | yes | experimental opt-in | Pure JS renders ASCII user history as a 1-bit PNG across all 4 protocols for vision-capable models when enabled. |
 
-LLMLingua-2 remains unavailable with its missing requirements shown on the panel. LLM Compressor is an optional backend: without a model it does nothing and sends no request.
+LLMLingua-2 remains unavailable with its missing requirements shown on the panel. LLM Compressor is an optional backend: without a model it does nothing and sends no request; enter a `provider/model` (e.g. `workbuddy-2/cn:deepseek-v4.1-flash`) in the panel and save to enable it.
 
-OmniGlyph is off by default and needs no npm package. It handles one historical ASCII user block of 8000–28080 characters that fits one page. System instructions, assistant messages, tool output and the latest user message stay textual. Unicode, control characters, oversized pages and images larger than the original text are skipped. Only native Anthropic `image` blocks are emitted; Chat, Responses and Gemini pass through. Supported model names are `claude-fable-5` and `claude-fable-5-2`, optionally with a date suffix. A model name does not prove image-preserving routing.
-
-After independently confirming that the current route passes the original PNG without resizing or OCR rewriting, configure `"omniglyph": {"enabled": true, "imagePassthrough": true, "cachePolicy": "uncached", "dpi": 150}`. `imagePassthrough` is an operator declaration, not a detected fact; an explicit host declaration of no vision, non-direct transport or non-byte-preserving images always overrides it. `cachePolicy` defaults to `unknown`, which skips compression just as a cache hit does. Select `uncached` only for confirmed cold input; the switch alone proves no savings. The estimate uses characters/6, 28px image patches, a 1.25 image cache-write multiplier and a 20% margin; actual provider billing can differ. Insufficient estimated benefit leaves the original intact. OCR is lossy and unsuitable for material requiring exact recovery; Safe never enables this strategy. Total token estimates are left blank for image hits; separate strategy estimates are reported, since base64 bytes/4 are not image tokens.
+OmniGlyph is off by default and needs no npm package. It handles one historical ASCII user block of 8000–28080 characters that fits one page. System instructions, assistant messages, tool output and the latest user message stay textual. Unicode, control characters, oversized pages and images larger than the original text are skipped. It emits protocol-native image blocks across Anthropic, Chat, Responses and Gemini without model-name restrictions, skipping only when the host explicitly reports `supportsVision: false`. The estimate uses characters/6, 28px image patches, a 1.25 image cache-write multiplier and a 20% margin; insufficient estimated benefit leaves the original intact. OCR is lossy and unsuitable for material requiring exact recovery; Safe never enables this strategy. Total token estimates are left blank for image hits; separate strategy estimates are reported, since base64 bytes/4 are not image tokens.
 
 At most four candidate blocks are attempted per request; later messages remain intact. `dpi` is clamped to 72–300 (non-numeric values fall back to 150). Values of 225 or more double glyph pixels while keeping the page at most 1568×728. Its resulting 7020-character capacity is below the current 8000-character minimum, so that range leaves the original text unchanged. The bundled font contains only Spleen 5×8's 95 printable ASCII glyphs; its full BSD-2-Clause license is in `LICENSES/Spleen-BSD-2-Clause.txt`.
 
 A fresh install uses the Safe preset below: `session-dedup`, `ccr`, `lite` and `headroom` are on, everything else is off. Enable RTK, Codex Tool Output, Read Lifecycle or prose-pruning strategies individually when needed. Read Lifecycle folds only old reads superseded by a later Read or Write of the same path, leaving a one-line marker; it changes history prefixes. Do not combine RTK with Magpie's official RTK.
 
-For the optional LLM backend set options such as `"llm": {"enabled": true, "model": "group/deepseek-v4.1-flash", "timeoutMs": 12000}`. Only the trusted Bun host calls it, using local `http://127.0.0.1:3425/v1` by default; the synchronous moejs fallback never waits for it.
+For the optional LLM backend configure `"llm": {"model": "workbuddy-2/cn:deepseek-v4.1-flash", "timeoutMs": 12000}` and enable `strategies.llm: true`. Only the trusted Bun host calls it, using local `http://127.0.0.1:3425/v1` by default; the synchronous moejs fallback never waits for it.
 
 ## ccr and retrieve: where the compressed text goes
 

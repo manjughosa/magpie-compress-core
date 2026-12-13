@@ -310,4 +310,28 @@ export function run() {
     check("K-01 stacktrace保Error", result.includes("Error: boom"))
     check("K-01 stacktrace保CausedBy", result.includes("Caused by:"))
   }
+
+  // —— L 组：responses / gemini 四协议 + CLI 外壳剥离 ——
+
+  {
+    const log = Array.from({ length: 45 }, () => "INFO [worker] heartbeat ok shard=alpha").join("\n") + "\nERROR: failed"
+    const codexWrapped = `Chunk ID: xyz999\nWall time: 0.1 seconds\nProcess exited with code 0\nOutput:\n${log}`
+    const respBody = {
+      input: [
+        { type: "function_call", call_id: "rc1", name: "exec_command", arguments: JSON.stringify({ cmd: "node run.js" }) },
+        { type: "function_call_output", call_id: "rc1", output: codexWrapped },
+      ],
+    }
+    check("L-01 responses + Chunk ID 外壳命中 rtk", rtk.apply(respBody, ctxFor("responses"), { enabled: true }) === true)
+    check("L-02 responses 保留 Chunk ID 前缀并压掉重复日志", respBody.input[1].output.startsWith("Chunk ID: xyz999") && respBody.input[1].output.includes("ERROR: failed") && respBody.input[1].output.length < codexWrapped.length)
+
+    const agyWrapped = `Command exited with code 0.\n\nCommand output:\n${log}`
+    const gemBody = {
+      contents: [
+        { role: "user", parts: [{ functionResponse: { name: "run_command", response: { output: agyWrapped } } }] },
+      ],
+    }
+    check("L-03 gemini + Command exited 外壳命中 rtk", rtk.apply(gemBody, ctxFor("gemini"), { enabled: true }) === true)
+    check("L-04 gemini 保留 Command exited 前缀并压掉重复日志", gemBody.contents[0].parts[0].functionResponse.response.output.startsWith("Command exited with code 0.") && gemBody.contents[0].parts[0].functionResponse.response.output.length < agyWrapped.length)
+  }
 }

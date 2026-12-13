@@ -140,6 +140,20 @@ const AGY_LIVE_CALLER = {
   description: "Call a lazy-loaded MCP tool. Read the tool's schema file to understand the tool's arguments and usage.",
   parameters: { $schema: "https://json-schema.org/draft/2020-12/schema", properties: { ServerName: { type: "string", description: "Name of the MCP server." }, ToolName: { type: "string", description: "Name of the tool to call." }, Arguments: { description: "Arguments to pass to the tool." } }, additionalProperties: false, type: "object", required: ["ServerName", "ToolName", "Arguments"] },
 }
+const AGY_LIVE_GEMINI_JSON_SCHEMA_CALLER = {
+  name: "call_mcp_tool",
+  description: "Call a lazy-loaded MCP tool. Read the tool's schema file to understand the tool's arguments and usage.",
+  parametersJsonSchema: { $schema: "https://json-schema.org/draft/2020-12/schema", properties: { ServerName: { type: "string", description: "Name of the MCP server." }, ToolName: { type: "string", description: "Name of the tool to call." }, Arguments: { description: "Arguments to pass to the tool." } }, additionalProperties: false, type: "object", required: ["ServerName", "ToolName", "Arguments"] },
+}
+const AGY_LIVE_GEMINI_UPPERCASE_CALLER = {
+  name: "call_mcp_tool",
+  description: "Call a lazy-loaded MCP tool.",
+  parameters: { type: "OBJECT", properties: { ServerName: { type: "STRING" }, ToolName: { type: "STRING" }, Arguments: { type: "OBJECT" } }, required: ["ServerName", "ToolName", "Arguments"] },
+}
+const AGY_BAD_ARGS_JSON_SCHEMA_CALLER = {
+  name: "call_mcp_tool",
+  parametersJsonSchema: { type: "object", properties: { ServerName: { type: "string" }, ToolName: { type: "string" }, Arguments: { type: "string" } }, required: ["ServerName", "ToolName", "Arguments"] },
+}
 function agyLiveContract(text = AGY_LIVE_SYSTEM, tools = [AGY_LIVE_CALLER]) {
   const body = contentBody("chat")
   body.messages.unshift({ role: "system", content: text })
@@ -503,6 +517,9 @@ const FIXTURES = [
   fixture("agy live eager retrieve also counts", agyLiveContract(AGY_LIVE_SYSTEM.replace("# ccr-retrieve\nLazy:", "# ccr-retrieve\nEager:")), "agy", "deferred", "chat"),
   // 2026-11-26 实机：agy 走 gemini 协议，契约在 systemInstruction，工具在 tools[].functionDeclarations。
   fixture("agy live gemini systemInstruction contract", agyGeminiContract(), "agy", "deferred", "gemini"),
+  fixture("agy live gemini parametersJsonSchema contract (1.5.25)", agyGeminiContract(AGY_LIVE_SYSTEM, [{ functionDeclarations: [AGY_LIVE_GEMINI_JSON_SCHEMA_CALLER] }]), "agy", "deferred", "gemini"),
+  fixture("agy live gemini uppercase proto schema contract", agyGeminiContract(AGY_LIVE_SYSTEM, [{ functionDeclarations: [AGY_LIVE_GEMINI_UPPERCASE_CALLER] }]), "agy", "deferred", "gemini"),
+  fixture("agy gemini parametersJsonSchema rejects non-object Arguments", agyGeminiContract(AGY_LIVE_SYSTEM, [{ functionDeclarations: [AGY_BAD_ARGS_JSON_SCHEMA_CALLER] }]), "agy", "none", "gemini"),
   fixture("agy live gemini contract labeled antigravity", agyGeminiContract(), "antigravity", "deferred", "gemini"),
   fixture("agy gemini missing retrieve", agyGeminiContract(AGY_LIVE_SYSTEM.replace("omniroute_ccr_retrieve", "other_tool")), "agy", "none", "gemini"),
   fixture("agy gemini missing caller", agyGeminiContract(AGY_LIVE_SYSTEM, []), "agy", "none", "gemini"),

@@ -2,7 +2,7 @@
 // Adapted from Apache-2.0 lean-ctx-compress at 7c9025c46eae0781abec4f83bb302212413c009d.
 // Only tool output is eligible. Values are preserved; original formatting and
 // any dropped columns are not, so this is an opt-in lossy engine, not Headroom.
-import { conversationView } from "../adapter.js"
+import { conversationView, splitToolEnvelope } from "../adapter.js"
 
 export const id = "leanctx-structured"
 export const label = "LeanCTX Structured"
@@ -264,14 +264,21 @@ export function apply(body, ctx, cfg) {
   const dropEntropy = typeof cfg?.dropEntropy === "number" ? Math.max(0.5, Math.min(1, cfg.dropEntropy)) : 1
   let changed = false
   for (const seg of view.segments) {
-    if (!seg.toolOutput || seg.text.startsWith(MARKER)) continue
+    if (!seg.toolOutput) continue
+    const env = splitToolEnvelope(seg.text)
+    const payload = env ? env.payload : seg.text
+    if (payload.trimStart().startsWith(MARKER)) continue
     let next = null
     if (formats.includes("csv")) {
-      const first = seg.text.trimStart()[0]
-      if (first !== "{" && first !== "[") next = compactDelimited(seg.text, ",", dropEntropy) || compactDelimited(seg.text, "\t", dropEntropy)
+      const first = payload.trimStart()[0]
+      if (first !== "{" && first !== "[") next = compactDelimited(payload, ",", dropEntropy) || compactDelimited(payload, "\t", dropEntropy)
     }
-    if (!next && formats.includes("yaml")) next = compactYaml(seg.text, dropEntropy)
-    if (next) { seg.set(next); changed = true }
+    if (!next && formats.includes("yaml")) next = compactYaml(payload, dropEntropy)
+    if (next) {
+      const trailing = env && env.payload.endsWith("\n") ? "\n" : ""
+      seg.set(env ? env.prefix + next + trailing : next)
+      changed = true
+    }
   }
   return changed
 }

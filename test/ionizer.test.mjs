@@ -190,4 +190,9 @@ export async function run() {
   }
   check("50 畸形输入不抛", threw === false)
   check("51 畸形输入返回布尔", allBool)
+
+  // ---- Codex / Agy 外壳内 220 条异构 JSON 数组 ----
+  const codexPayload = `Chunk ID: ion999\nOutput:\n${payload}`
+  const respIon = { input: [{ type: "function_call_output", call_id: "i1", output: codexPayload }] }
+  check("52 responses Chunk ID 外壳命中 ionizer", apply(respIon, ctxFor("responses"), {}) === true && respIon.input[0].output.startsWith("Chunk ID: ion999") && respIon.input[0].output.includes("[ionizer: kept"))
 }

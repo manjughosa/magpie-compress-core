@@ -178,7 +178,7 @@ globalThis.CompressCatalog = {
       "id": "rtk",
       "label": "RTK Tool Output",
       "description": "Strips ANSI noise, progress bars, and repeated lines from command/tool output while preserving failures, warnings, and summaries (60-90% upstream savings)",
-      "why": "剥掉命令输出里的 ANSI 噪音、进度条、重复行，保留报错、警告和摘要（60–90%）。",
+      "why": "剥掉命令输出里的 ANSI 噪音、进度条、重复行，保留报错、警告和摘要；支持四协议与 CLI 外壳（60–90%）。",
       "stackPriority": 10,
       "lossy": true,
       "cacheImpact": "moderate",
@@ -397,8 +397,8 @@ globalThis.CompressCatalog = {
       "id": "headroom",
       "label": "Headroom (GCF)",
       "description": "Column-wise compaction of tabular JSON into [N rows] form while keeping the structure readable.",
-      "why": "把表格化的 JSON 按列压紧成 [N rows]，结构仍然可读。",
-      "stackPriority": 15,
+      "why": "把表格化的 JSON 按列压紧成 [N rows]，结构仍然可读；优先于有损裁剪并支持 CLI 外壳。",
+      "stackPriority": 8,
       "lossy": false,
       "cacheImpact": "low",
       "isSingleMode": false,
@@ -410,7 +410,7 @@ globalThis.CompressCatalog = {
       "tier": 2,
       "tierPct": 49.1,
       "tierN": 1,
-      "note": null,
+      "note": "注意：Headroom 与 RTK 都处理工具输出，同时开启容易互相抢占或打架（部分长输出场景下会被 RTK 抢先截断）；如果你希望由 Headroom 做表格 JSON 无损列压，建议不要与 RTK 同时开启，按需二选一。",
       "fields": [
         {
           "key": "minRows",
@@ -427,7 +427,7 @@ globalThis.CompressCatalog = {
       "id": "leanctx-structured",
       "label": "LeanCTX Structured",
       "description": "Opt-in structured compaction for CSV/TSV and common YAML manifests. Values are retained; original formatting is not.",
-      "why": "整理工具输出中的表格和 YAML 清单；保留数据值，可选择丢弃高熵列。",
+      "why": "整理工具输出中的表格和 YAML 清单；支持四协议与 CLI 外壳，常量只留一次，可选择丢弃高熵列。",
       "stackPriority": 17,
       "lossy": true,
       "cacheImpact": "moderate",
@@ -949,7 +949,7 @@ globalThis.CompressCatalog = {
       "id": "ionizer",
       "label": "Ionizer",
       "description": "Sampling-based compaction that drops low-information fragments and keeps the skeleton and key facts. Deliberately lossy.",
-      "why": "按采样策略丢掉低信息量片段，保留骨架与关键事实（故意有损）。",
+      "why": "按采样策略丢掉低信息量片段，保留骨架与关键事实；支持四协议与 CLI 外壳（故意有损）。",
       "stackPriority": 50,
       "lossy": true,
       "cacheImpact": "high",
@@ -962,7 +962,7 @@ globalThis.CompressCatalog = {
       "tier": 4,
       "tierPct": 54.6,
       "tierN": 1,
-      "note": null,
+      "note": "注意：同时开启 RTK（优先级 10）时，超长工具输出可能先被 RTK 截断，导致排在后面的 Ionizer（优先级 13）拿不到完整 JSON 数组而跳过；若需用 Ionizer 采样大数组，建议关闭 RTK。",
       "fields": [
         {
           "key": "sampleRate",
@@ -979,7 +979,7 @@ globalThis.CompressCatalog = {
       "id": "llm",
       "label": "LLM Compressor",
       "description": "Condenses prose through a pluggable chat-completion backend. Ships with a no-op backend, so out of the box it never mutates the payload.",
-      "why": "用一个 LLM 压缩散文。没有外部模型后端时原样放行。",
+      "why": "用一个 LLM 压缩散文；配置网关后端模型后生效，留空则原样放行。",
       "stackPriority": 60,
       "lossy": true,
       "cacheImpact": "high",
@@ -988,30 +988,25 @@ globalThis.CompressCatalog = {
       "sampling": false,
       "inputScope": "messages",
       "available": true,
-      "requires": "可选：由可信 Bun 宿主配置现有网关的 chat-completion 后端；未配置时 no-op",
+      "requires": "可选：在配置中填写网关的 provider/model；未填写时 no-op",
       "tier": 3,
       "note": null,
       "fields": [
         {
           "key": "model",
-          "type": "select",
+          "type": "text",
           "label": "后端模型",
-          "description": "仅在可信 Bun 宿主中使用；选择现有网关的 provider/model。未配置时 no-op。",
+          "description": "填入本机 Magpie 网关的 provider/model（如 workbuddy-2/cn:deepseek-v4.1-flash）；留空时原样放行。",
           "defaultValue": "",
-          "options": []
+          "placeholder": "provider/model，如 workbuddy-2/cn:deepseek-v4.1-flash"
         },
         {
           "key": "baseUrl",
-          "type": "select",
+          "type": "text",
           "label": "后端地址",
           "description": "OpenAI 兼容 /v1 地址，默认本机 Magpie；不要在这里粘贴密钥。",
           "defaultValue": "http://127.0.0.1:3425/v1",
-          "options": [
-            {
-              "value": "http://127.0.0.1:3425/v1",
-              "label": "本机 Magpie"
-            }
-          ]
+          "placeholder": "http://127.0.0.1:3425/v1"
         },
         {
           "key": "timeoutMs",
@@ -1036,8 +1031,8 @@ globalThis.CompressCatalog = {
     {
       "id": "omniglyph",
       "label": "OmniGlyph",
-      "description": "Experimental ASCII history as a 1-bit PNG. Requires native Anthropic Claude Fable 5, explicitly confirmed byte-preserving image transport and uncached input. OCR is lossy; unknown routes and unprofitable inputs pass through unchanged.",
-      "why": "把历史 ASCII 用户文本编码为图片；仅支持直传原图的 Claude Fable 5，默认关闭。",
+      "description": "Experimental ASCII history as a 1-bit PNG across supported protocols when enabled.",
+      "why": "把历史 ASCII 用户文本编码为 1-bit PNG 图片，支持多模态视觉模型与四协议，默认关闭。",
       "stackPriority": 90,
       "lossy": true,
       "cacheImpact": "high",
@@ -1046,9 +1041,9 @@ globalThis.CompressCatalog = {
       "sampling": false,
       "inputScope": "messages",
       "available": true,
-      "requires": "仅原生 Anthropic + Claude Fable 5；需确认图片原样直传和文本未缓存；仅 ASCII 历史用户文本，OCR 有损",
+      "requires": null,
       "tier": 2,
-      "note": null,
+      "note": "支持四协议与任意视觉模型，不再限制仅 Anthropic / Claude Fable 5；单页硬限 90 行 / 28080 ASCII 字符。与 CCR 或 LLM Compressor 同开时，历史长文本可能先被前置策略处理。",
       "fields": [
         {
           "key": "dpi",
@@ -1058,30 +1053,6 @@ globalThis.CompressCatalog = {
           "defaultValue": 150,
           "min": 72,
           "max": 300
-        },
-        {
-          "key": "imagePassthrough",
-          "type": "boolean",
-          "label": "确认图片原样直传",
-          "description": "默认关闭。仅在已确认当前路由直传原图、不缩放或 OCR 转写时开启；这是操作者声明，不是自动探测。宿主明确否定时仍跳过。",
-          "defaultValue": false
-        },
-        {
-          "key": "cachePolicy",
-          "type": "select",
-          "label": "文本缓存状态",
-          "description": "默认未知时不压；仅对已确认未命中缓存的输入估算收益。缓存命中可能比图片更便宜。",
-          "defaultValue": "unknown",
-          "options": [
-            {
-              "value": "unknown",
-              "label": "未知或已缓存"
-            },
-            {
-              "value": "uncached",
-              "label": "已确认未缓存"
-            }
-          ]
         }
       ]
     }
@@ -1091,9 +1062,9 @@ globalThis.CompressCatalog = {
     "session-dedup",
     "ccr",
     "lite",
+    "headroom",
     "rtk",
     "codex-responses",
-    "headroom",
     "leanctx-structured",
     "relevance",
     "caveman",

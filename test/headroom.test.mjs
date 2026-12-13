@@ -14,7 +14,7 @@ import * as middleware from "../compress-core.middleware.js"
 
 export const name = "headroom"
 
-export function run() {
+export async function run() {
   function rt(arr, minRows = 8) {
     // round-trip: crushText 整个 JSON 串 → restoreText → parse → deepEqual
     // 用 pretty-print：真实工具输出多为美化 JSON，压缩必然更短（minified 常触发"不更小"保守放弃）
@@ -304,5 +304,119 @@ export function run() {
 
     // restoreText 无围栏不动
     check("W-13 restoreText无围栏不动", restoreText("普通文本") === "普通文本")
+  }
+
+  // ─── P 组：全开管线防 rtk/codex-responses 截胡 & 四端外壳穿透 ─────────
+  {
+    const { runPipeline } = await import("../pipeline.js")
+    const { ENGINES } = await import("../catalog.js")
+    const allOpts = {
+      preserve: { system: false, lastTurns: 0 },
+      strategies: Object.fromEntries(ENGINES.map(e => [e.id, e.available !== false])),
+    }
+    const orders = JSON.stringify(
+      Array.from({ length: 32 }, (_, i) => ({
+        orderId: `ORD-${1001 + i}`,
+        region: "us-east-1",
+        currency: "USD",
+        gateway: "stripe_v3",
+        status: "SETTLED",
+        env: "prod",
+        tier: "standard",
+        amountCents: 1200 + i * 37,
+      })),
+      null,
+      2
+    )
+
+    const cases = [
+      {
+        label: "Pi(chat)",
+        protocol: "chat",
+        body: {
+          model: "m",
+          messages: [
+            { role: "user", content: "hi" },
+            { role: "assistant", content: "ok", tool_calls: [{ id: "c1", type: "function", function: { name: "bash", arguments: "{}" } }] },
+            { role: "tool", tool_call_id: "c1", content: orders },
+            { role: "user", content: "next" },
+          ],
+        },
+        readToolText: (b) => b.messages[2].content,
+      },
+      {
+        label: "Claude(anthropic)",
+        protocol: "anthropic",
+        body: {
+          model: "m",
+          messages: [
+            { role: "user", content: "hi" },
+            { role: "assistant", content: [{ type: "tool_use", id: "c1", name: "Bash", input: { command: "cat" } }] },
+            { role: "user", content: [{ type: "tool_result", tool_use_id: "c1", content: orders }] },
+            { role: "user", content: "next" },
+          ],
+        },
+        readToolText: (b) => b.messages[2].content[0].content,
+      },
+      {
+        label: "Codex(responses envelope)",
+        protocol: "responses",
+        body: {
+          model: "m",
+          input: [
+            { type: "message", role: "user", content: [{ type: "input_text", text: "hi" }] },
+            { type: "function_call", call_id: "c1", name: "exec_command", arguments: "{}" },
+            { type: "function_call_output", call_id: "c1", output: `Chunk ID: abc123\nWall time: 0.1 seconds\nProcess exited with code 0\nOutput:\n${orders}\n` },
+            { type: "message", role: "user", content: [{ type: "input_text", text: "next" }] },
+          ],
+        },
+        readToolText: (b) => b.input[2].output,
+      },
+      {
+        label: "Agy(gemini envelope)",
+        protocol: "gemini",
+        body: {
+          model: "m",
+          contents: [
+            { role: "user", parts: [{ text: "hi" }] },
+            { role: "user", parts: [{ functionResponse: { name: "run_command", response: { output: `Command exited with code 0.\n\nCommand output:\n${orders}\n` } } }] },
+            { role: "user", parts: [{ text: "next" }] },
+          ],
+        },
+        readToolText: (b) => b.contents[1].parts[0].functionResponse.response.output,
+      },
+    ]
+
+    for (const c of cases) {
+      const before = structuredClone(c.body)
+      const rec = runPipeline(c.body, ctxFor(c.protocol), allOpts, before)
+      const hd = rec.strategies.find(s => s.id === "headroom")
+      const outText = c.readToolText(c.body)
+      check(
+        `P-01 全开下 ${c.label} headroom 命中且不被 rtk/codex-responses 截胡`,
+        hd?.status === "hit" && hd.savedBytes > 0 && rec.failOpen === 0 && rec.roundTripsPassed >= 1 && outText.includes("```gcf-generic"),
+        `status=${hd?.status} reason=${hd?.reason} failOpen=${rec.failOpen}`
+      )
+    }
+
+    // 220 条高度异构数组仍跳过 headroom、留给 ionizer 命中
+    const keyPools = [["evA", "aTag"], ["evB", "bTag"], ["evC", "cTag"], ["evD", "dTag"], ["evE", "eTag"], ["evF", "fTag"], ["evG", "gTag"]]
+    const events = JSON.stringify(Array.from({ length: 220 }, (_, i) => {
+      const p = keyPools[i % keyPools.length]
+      return { [p[0]]: `id_${i}`, [p[1]]: `tag_${(i * 31) % 89}`, [`k_${i % 5}`]: i * 17 }
+    }))
+    const evBody = {
+      model: "m",
+      messages: [
+        { role: "user", content: "hi" },
+        { role: "assistant", content: "ok", tool_calls: [{ id: "e1", type: "function", function: { name: "bash", arguments: "{}" } }] },
+        { role: "tool", tool_call_id: "e1", content: events },
+        { role: "user", content: "next" },
+      ],
+    }
+    const evRec = runPipeline(evBody, ctxFor("chat"), allOpts, structuredClone(evBody))
+    const evHd = evRec.strategies.find(s => s.id === "headroom")
+    const evIon = evRec.strategies.find(s => s.id === "ionizer")
+    check("P-02 异构大数组跳过 headroom 并命中 ionizer", evHd?.status === "skipped" && evIon?.status === "hit" && evIon.savedBytes > 0)
   }
 }

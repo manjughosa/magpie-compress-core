@@ -95,12 +95,48 @@ export function run() {
 
   for (const [htmlFile, entry] of [["index.html", "app.js"], ["settings.html", "panel.js"], ["usage.html", "panel.js"]]) {
     const html = readFileSync(new URL(htmlFile, page), "utf8")
-    const sharedPos = html.indexOf('<script src="shared.js"></script>')
-    const entryPos = html.indexOf(`<script src="${entry}"`)
+    const sharedPos = html.indexOf('<script src="shared.js')
+    const entryPos = html.indexOf(`<script src="${entry}`)
     check(`${htmlFile}: loads shared.js before ${entry}`, sharedPos >= 0 && entryPos > sharedPos)
+    if (htmlFile !== "usage.html") {
+      const confPos = html.indexOf('id="conflicts"')
+      const rowsPos = html.indexOf('id="rows"')
+      check(`${htmlFile}: mounts conflict bar before strategy list`, confPos >= 0 && rowsPos > confPos)
+    }
   }
   for (const entry of ["app.js", "panel.js"]) {
     const src = readFileSync(new URL(entry, page), "utf8")
     check(`${entry}: delegates to CompressPage.mount`, src.includes("CompressPage.mount"))
   }
+
+  // Verify conflict rules + conflict banner & inline row badges
+  vm.runInNewContext(readFileSync(new URL("engines.js", page), "utf8"), sandbox)
+  vm.runInNewContext(readFileSync(new URL("view.js", page), "utf8"), sandbox)
+  const safeConflicts = sandbox.CompressView.conflicts({ ccr: true, headroom: true, lite: true, "session-dedup": true }, "zh")
+  check("conflicts: clean safe preset has zero conflicts", safeConflicts.items.length === 0)
+  const stacked = sandbox.CompressView.conflicts({
+    ccr: true, headroom: true, rtk: true, ionizer: true, omniglyph: true, llm: true, caveman: true, relevance: true,
+  }, "zh")
+  check("conflicts: detects rtk+ionizer, headroom+rtk, omniglyph preemption, and multi-lossy",
+    ["rtk-ionizer", "headroom-rtk", "omniglyph-preempted", "multi-lossy-prose"].every(id => stacked.items.some(x => x.id === id)))
+  check("conflicts: attaches inline badges and pipeline hints",
+    stacked.byStrategy.ionizer.some(c => c.badge === "易被 RTK 截断" && c.pipelineHint) &&
+    stacked.byStrategy.headroom.some(c => c.badge === "与 RTK 冲突" && c.pipelineHint) &&
+    stacked.byStrategy.omniglyph.some(c => c.badge === "易被前置抢先" && c.pipelineHint))
+
+  const conflictHost = element("div")
+  let disabledArgs = null
+  sandbox.CompressUI.conflicts(conflictHost, stacked.items, (ids) => { disabledArgs = ids })
+  check("ui conflicts: renders items and disables target on button click", conflictHost.hidden === false && conflictHost.children.length === 4)
+  const firstBtn = conflictHost.children[0].children[1].children[0]
+  firstBtn.listeners.click({})
+  check("ui conflicts: button click passes disable array", Array.isArray(disabledArgs) && disabledArgs[0] === "rtk")
+
+  const badgeHost = element("div")
+  sandbox.CompressUI.rows(badgeHost, [{
+    id: "ionizer", on: true, label: "Ionizer", why: "Sample", badge: "Sampling", description: "Sample",
+    conflicts: stacked.byStrategy.ionizer,
+  }], { open: {}, config: {}, T: {}, onToggle() {}, onSwitch() {}, onField() {} })
+  const nameLine = badgeHost.children[0].children[1].children[0]
+  check("ui rows: renders conflict tag inline on strategy row", nameLine.children.some(ch => ch.attrs && false || String(ch.className || "").includes("conflict")))
 }

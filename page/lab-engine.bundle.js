@@ -155,6 +155,37 @@
   }
 
   // adapter.js
+  function stripSequentialLineNumbers(payload) {
+    if (typeof payload !== "string") return payload;
+    const hasTrailingNewline = payload.endsWith("\n");
+    const normalized = payload.replace(/\r\n/g, "\n");
+    const rawLines = normalized.split("\n");
+    if (hasTrailingNewline && rawLines[rawLines.length - 1] === "") rawLines.pop();
+    if (rawLines.length < 2) return payload;
+    const stripped = [];
+    let prev = null;
+    for (const line of rawLines) {
+      const m = line.match(/^(\d+):(?: (.*)|())$/);
+      if (!m) return payload;
+      const num = Number(m[1]);
+      if (prev !== null && num !== prev + 1) return payload;
+      prev = num;
+      stripped.push(m[2] ?? "");
+    }
+    return stripped.join("\n") + (hasTrailingNewline ? "\n" : "");
+  }
+  function splitToolEnvelope(text) {
+    if (typeof text !== "string") return null;
+    const codex = text.match(
+      /^(Chunk ID: [^\n]+\r?\n(?:[^\n]*\r?\n)*?Output:\r?\n(?:Warning: truncated output[^\n]*\r?\n)?(?:Total output lines: \d+\r?\n(?:\r?\n)?)?)([\s\S]+)$/
+    );
+    if (codex) return { prefix: codex[1], payload: codex[2] };
+    const agy = text.match(/^(Command exited with code \d+\.\r?\n\r?\nCommand output:\r?\n)([\s\S]+)$/);
+    if (agy) return { prefix: agy[1], payload: stripSequentialLineNumbers(agy[2]) };
+    const agyRead = text.match(/^(Showing lines \d+-\d+ of \d+\r?\n)([\s\S]+)$/);
+    if (agyRead) return { prefix: agyRead[1], payload: stripSequentialLineNumbers(agyRead[2]) };
+    return null;
+  }
   function conversationView(body, protocol) {
     if (!body || typeof body !== "object") return null;
     const segments = [];
@@ -195,11 +226,18 @@
       const role = normRole(m.role);
       const isTool = role === "tool";
       if (typeof m.content === "string") {
-        push(segments, m, "content", role, isTool, i);
+        push(segments, m, "content", role, isTool, i, role === "user" && !isTool ? (blocks) => {
+          if (Array.isArray(blocks)) m.content = blocks;
+        } : void 0);
       } else if (Array.isArray(m.content)) {
         for (const part of m.content) {
           if (part && typeof part === "object" && part.type === "text" && typeof part.text === "string") {
-            push(segments, part, "text", role, isTool, i);
+            push(segments, part, "text", role, isTool, i, role === "user" && !isTool ? (blocks) => {
+              const at = m.content.indexOf(part);
+              if (at < 0 || !Array.isArray(blocks)) return;
+              const replacements = blocks.map((block) => ({ ...block }));
+              m.content.splice(at, 1, ...replacements);
+            } : void 0);
           }
         }
       }
@@ -221,11 +259,18 @@
       if (it.type !== void 0 && it.type !== "message") continue;
       const role = normRole(it.role);
       if (typeof it.content === "string") {
-        push(segments, it, "content", role, false, i);
+        push(segments, it, "content", role, false, i, role === "user" ? (blocks) => {
+          if (Array.isArray(blocks)) it.content = blocks;
+        } : void 0);
       } else if (Array.isArray(it.content)) {
         for (const part of it.content) {
           if (part && typeof part === "object" && (part.type === "input_text" || part.type === "output_text" || part.type === "text") && typeof part.text === "string") {
-            push(segments, part, "text", role, false, i);
+            push(segments, part, "text", role, false, i, role === "user" ? (blocks) => {
+              const at = it.content.indexOf(part);
+              if (at < 0 || !Array.isArray(blocks)) return;
+              const replacements = blocks.map((block) => ({ ...block }));
+              it.content.splice(at, 1, ...replacements);
+            } : void 0);
           }
         }
       }
@@ -300,7 +345,12 @@
       const role = normRole(c.role);
       for (const part of c.parts) {
         if (part && typeof part === "object" && typeof part.text === "string") {
-          push(segments, part, "text", role, false, i);
+          push(segments, part, "text", role, false, i, role === "user" ? (blocks) => {
+            const at = c.parts.indexOf(part);
+            if (at < 0 || !Array.isArray(blocks)) return;
+            const replacements = blocks.map((block) => ({ ...block }));
+            c.parts.splice(at, 1, ...replacements);
+          } : void 0);
         } else if (part && typeof part === "object" && part.functionResponse && typeof part.functionResponse === "object") {
           pushGeminiResponseSegments(part.functionResponse.response, segments, i);
         }
@@ -865,6 +915,7 @@
   }
   var CODEX_DEFERRED_NAMESPACE_RE = /^-\s+(mcp__[A-Za-z0-9_.-]+)(?::\s*(.*))?$/;
   var CCR_SERVER_ENTRY_RE = /^\s*ccr[-_]retrieve(?:\s*\(.*\))?\s*$/;
+  var STANDALONE_CCR_NAMESPACE = "mcp__ccr_retrieve";
   function namespaceListsCcrServer(list) {
     const entries = [];
     let start = 0;
@@ -885,8 +936,11 @@
   }
   function codexDeferredNamespaceRetrieve(body) {
     if (!Array.isArray(body?.input)) return null;
+    const tools = Array.isArray(body.tools) ? body.tools : [];
+    const hasClientToolSearch = tools.some((tool) => tool?.type === "tool_search" && tool.execution === "client");
+    const hasIncrementalTools = tools.length === 0 && body.input.some((item) => item?.type === "additional_tools" && item.role === "developer" && Array.isArray(item.tools) && item.tools.some((tool) => tool?.type === "namespace" && Array.isArray(tool.tools) && tool.tools.length > 0));
     const texts2 = contractTexts({ input: body.input.filter((item) => item?.role === "developer") });
-    const namespaces = /* @__PURE__ */ new Set();
+    const namespaces = /* @__PURE__ */ new Map();
     for (const text of texts2) {
       let section = null;
       for (const rawLine of text.split(/\r?\n/)) {
@@ -911,15 +965,19 @@
         if (!section) continue;
         const match = CODEX_DEFERRED_NAMESPACE_RE.exec(line);
         if (!match) continue;
-        const [, namespace2, description7 = ""] = match;
-        namespaces.delete(namespace2);
+        const [, namespace, description7 = ""] = match;
+        namespaces.delete(namespace);
+        if (section !== "available") continue;
         const servers = /^Tools of\s+(.+)$/.exec(description7);
-        if (section === "available" && servers && namespaceListsCcrServer(servers[1])) namespaces.add(namespace2);
+        if (servers && namespaceListsCcrServer(servers[1])) {
+          namespaces.set(namespace, `${namespace}__ccr_retrieve__${CCR_RETRIEVE_TOOL_NAME}`);
+        } else if (namespace === STANDALONE_CCR_NAMESPACE && description7 === "" && (hasClientToolSearch || hasIncrementalTools)) {
+          namespaces.set(namespace, `${namespace}__${CCR_RETRIEVE_TOOL_NAME}`);
+        }
       }
     }
-    const [namespace] = namespaces;
-    if (!namespace) return null;
-    const qualified = `${namespace}__ccr_retrieve__${CCR_RETRIEVE_TOOL_NAME}`;
+    const [qualified] = namespaces.values();
+    if (!qualified) return null;
     return {
       toolName: qualified,
       callHint: `use ToolSearch to load the \`${qualified}\` tool (the \`${CCR_RETRIEVE_TOOL_NAME}\` tool of server \`ccr-retrieve\`), then call it with the hash`
@@ -942,9 +1000,10 @@
         }
         const fn = tool.function || tool;
         if (typeof fn.name !== "string" || !/^(?:[\w.-]+[.:/])?call_mcp_tool$/.test(fn.name)) continue;
-        const schema = fn.parameters || fn.input_schema;
+        const schema = fn.parameters || fn.parametersJsonSchema || fn.input_schema;
         const p = schema?.properties;
-        if (schema?.type === "object" && p?.ServerName?.type === "string" && p?.ToolName?.type === "string" && p?.Arguments && (!p.Arguments.type || p.Arguments.type === "object")) return fn.name;
+        const typeOf = (v) => typeof v === "string" ? v.toLowerCase() : "";
+        if (typeOf(schema?.type) === "object" && typeOf(p?.ServerName?.type) === "string" && typeOf(p?.ToolName?.type) === "string" && p?.Arguments && (!p.Arguments.type || typeOf(p.Arguments.type) === "object")) return fn.name;
       }
       return null;
     };
@@ -2546,7 +2605,7 @@
   }
 
   // engines/rtk/index.js
-  var SHELL_TOOL_NAME_RE = /\b(bash|shell|terminal|run_command|execute_command|exec|command)\b/;
+  var SHELL_TOOL_NAME_RE = /\b(bash|shell|terminal|run_command|execute_command|exec_command|exec|command)\b/;
   function hasCacheControlMarker(part) {
     return !!part && typeof part === "object" && part.cache_control !== void 0 && part.cache_control !== null;
   }
@@ -2771,6 +2830,9 @@
     return Math.max(1, Math.round(base * factor));
   }
   function processRtkText(text, options = {}) {
+    if (typeof text === "string" && (text.includes("```gcf-generic") || text.includes("[lc1]"))) {
+      return { text, compressed: false, originalTokens: estTokens(text), compressedTokens: estTokens(text), savedTokens: 0, techniquesUsed: [], rulesApplied: [] };
+    }
     const config = mergeRtkConfig(options.config);
     const originalTokens = estTokens(text);
     const techniquesUsed = [];
@@ -2965,16 +3027,108 @@ ${stripped.text}
     });
     return { content: compressed ? nextContent : content, compressed, techniquesUsed, rulesApplied };
   }
+  function processPossiblyEnveloped(text, config, meta = {}) {
+    const env = splitToolEnvelope(text);
+    if (!env) return processRtkText(text, { config, command: meta.command, skipFilters: meta.skipFilters });
+    const res = processRtkText(env.payload, { config, command: meta.command, skipFilters: meta.skipFilters });
+    if (!res.compressed) return { ...res, text };
+    const wrapped = env.prefix + res.text;
+    if (wrapped.length >= text.length) return { text, compressed: false, originalTokens: estTokens(text), compressedTokens: estTokens(text), savedTokens: 0, techniquesUsed: [], rulesApplied: [] };
+    return { ...res, text: wrapped };
+  }
+  function applyGeminiRtk(body, config, allTechniques, allRules) {
+    const contents = body.contents;
+    if (!Array.isArray(contents) || contents.length === 0) return false;
+    let changed = false;
+    const walkResponse = (obj) => {
+      if (!obj || typeof obj !== "object") return;
+      for (const [key, val] of Object.entries(obj)) {
+        if (typeof val === "string") {
+          const res = processPossiblyEnveloped(val, config);
+          allTechniques.push(...res.techniquesUsed);
+          allRules.push(...res.rulesApplied);
+          if (res.compressed) {
+            obj[key] = res.text;
+            changed = true;
+          }
+        } else if (val && typeof val === "object") {
+          walkResponse(val);
+        }
+      }
+    };
+    for (const c of contents) {
+      if (!c || typeof c !== "object" || !Array.isArray(c.parts)) continue;
+      for (const part of c.parts) {
+        if (part && typeof part === "object" && part.functionResponse && typeof part.functionResponse === "object") {
+          const name = typeof part.functionResponse.name === "string" ? part.functionResponse.name : "";
+          if (name && !SHELL_TOOL_NAME_RE.test(name.toLowerCase())) continue;
+          walkResponse(part.functionResponse.response);
+        }
+      }
+    }
+    return changed;
+  }
+  function applyResponsesRtk(body, config, allTechniques, allRules) {
+    const items = body.input;
+    if (!Array.isArray(items) || items.length === 0) return false;
+    const calls = /* @__PURE__ */ new Map();
+    for (const it of items) {
+      if (!it || typeof it !== "object" || it.type !== "function_call") continue;
+      const id16 = typeof it.call_id === "string" ? it.call_id : null;
+      if (!id16) continue;
+      const toolName = typeof it.name === "string" ? it.name : "";
+      let command = null;
+      if (typeof it.arguments === "string") {
+        try {
+          const args = JSON.parse(it.arguments);
+          command = typeof args.command === "string" ? args.command : typeof args.cmd === "string" ? args.cmd : null;
+        } catch {
+        }
+      }
+      calls.set(id16, { toolName, command });
+    }
+    let changed = false;
+    for (const it of items) {
+      if (!it || typeof it !== "object") continue;
+      if (it.type !== "function_call_output" && it.type !== "local_shell_call_output") continue;
+      if (typeof it.output !== "string") continue;
+      let meta = { command: null, skipFilters: false };
+      if (it.type === "function_call_output" && typeof it.call_id === "string") {
+        meta = resolveToolMeta(it.call_id, calls);
+      }
+      const res = processPossiblyEnveloped(it.output, config, meta);
+      allTechniques.push(...res.techniquesUsed);
+      allRules.push(...res.rulesApplied);
+      if (res.compressed) {
+        it.output = res.text;
+        changed = true;
+      }
+    }
+    return changed;
+  }
   var id3 = "rtk";
   function apply3(body, ctx, cfg) {
     if (!body || typeof body !== "object") return false;
-    if (ctx && ctx.protocol && !["chat", "anthropic"].includes(ctx.protocol)) return false;
-    const messages = body.messages;
-    if (!Array.isArray(messages) || messages.length === 0) return false;
+    const protocol = ctx && ctx.protocol;
+    if (protocol && !["chat", "anthropic", "responses", "gemini"].includes(protocol)) return false;
     const config = mergeRtkConfig(cfg);
     if (!config.enabled) return false;
     const allTechniques = [];
     const allRules = [];
+    if (protocol === "responses") {
+      const changed = applyResponsesRtk(body, config, allTechniques, allRules);
+      if (!changed) return false;
+      if (ctx && ctx.state) ctx.state.rtk = { techniquesUsed: [...new Set(allTechniques)], rulesApplied: [...new Set(allRules)] };
+      return true;
+    }
+    if (protocol === "gemini") {
+      const changed = applyGeminiRtk(body, config, allTechniques, allRules);
+      if (!changed) return false;
+      if (ctx && ctx.state) ctx.state.rtk = { techniquesUsed: [...new Set(allTechniques)], rulesApplied: [...new Set(allRules)] };
+      return true;
+    }
+    const messages = body.messages;
+    if (!Array.isArray(messages) || messages.length === 0) return false;
     const toolCallLookup = /* @__PURE__ */ new Map();
     for (const msg of messages) {
       if (msg.role !== "assistant") continue;
@@ -3323,7 +3477,7 @@ ${stripped.text}
         continue;
       }
       const content = raw.output;
-      if (typeof content !== "string") continue;
+      if (typeof content !== "string" || content.includes("```gcf-generic")) continue;
       const next = rewriteText(content, config);
       if (next === null) continue;
       raw.output = next;
@@ -3345,6 +3499,7 @@ ${stripped.text}
     crushText: () => crushText,
     id: () => id5,
     restoreText: () => restoreText,
+    splitToolEnvelope: () => splitToolEnvelope,
     tryCompactJson: () => tryCompactJson,
     wrapGcf: () => wrapGcf
   });
@@ -4852,6 +5007,17 @@ ${GCF_FENCE_CLOSE}`;
     if (trimmed.startsWith("[")) {
       const compacted = tryCompactJson(text.trim(), minRows);
       if (compacted !== null) return compacted;
+    }
+    const env = splitToolEnvelope(text);
+    if (env) {
+      const payloadTrim = env.payload.trim();
+      if (payloadTrim.startsWith("[")) {
+        const compacted = tryCompactJson(payloadTrim, minRows);
+        if (compacted !== null) {
+          const trailing = env.payload.endsWith("\n") ? "\n" : "";
+          return env.prefix + compacted + trailing;
+        }
+      }
     }
     let result = text;
     let offset2 = 0;
@@ -7705,7 +7871,15 @@ ${GCF_FENCE_CLOSE}`;
   }
   function ionizeSegmentText(text, sampleRate) {
     const trimmed = text.trimStart();
-    if (trimmed.length === 0 || trimmed.charCodeAt(0) !== 91) return null;
+    if (trimmed.length === 0 || trimmed.charCodeAt(0) !== 91) {
+      const env = splitToolEnvelope(text);
+      if (!env || !env.payload.trimStart().startsWith("[")) return null;
+      const inner = ionizeSegmentText(env.payload, sampleRate);
+      if (inner === null) return null;
+      const trailing = env.payload.endsWith("\n") && !inner.endsWith("\n") ? "\n" : "";
+      const wrapped = env.prefix + inner + trailing;
+      return wrapped.length < text.length ? wrapped : null;
+    }
     let parsed;
     try {
       parsed = JSON.parse(text);
@@ -7796,19 +7970,19 @@ ${GCF_FENCE_CLOSE}`;
   var configSchema11 = [
     {
       key: "model",
-      type: "select",
+      type: "text",
       label: "\u540E\u7AEF\u6A21\u578B",
-      description: "\u4EC5\u5728\u53EF\u4FE1 Bun \u5BBF\u4E3B\u4E2D\u4F7F\u7528\uFF1B\u9009\u62E9\u73B0\u6709\u7F51\u5173\u7684 provider/model\u3002\u672A\u914D\u7F6E\u65F6 no-op\u3002",
+      description: "\u586B\u5165\u672C\u673A Magpie \u7F51\u5173\u7684 provider/model\uFF08\u5982 workbuddy-2/cn:deepseek-v4.1-flash\uFF09\uFF1B\u7559\u7A7A\u65F6\u539F\u6837\u653E\u884C\u3002",
       defaultValue: "",
-      options: []
+      placeholder: "provider/model\uFF0C\u5982 workbuddy-2/cn:deepseek-v4.1-flash"
     },
     {
       key: "baseUrl",
-      type: "select",
+      type: "text",
       label: "\u540E\u7AEF\u5730\u5740",
       description: "OpenAI \u517C\u5BB9 /v1 \u5730\u5740\uFF0C\u9ED8\u8BA4\u672C\u673A Magpie\uFF1B\u4E0D\u8981\u5728\u8FD9\u91CC\u7C98\u8D34\u5BC6\u94A5\u3002",
       defaultValue: "http://127.0.0.1:3425/v1",
-      options: [{ value: "http://127.0.0.1:3425/v1", label: "\u672C\u673A Magpie" }]
+      placeholder: "http://127.0.0.1:3425/v1"
     },
     {
       key: "timeoutMs",
@@ -7848,6 +8022,8 @@ ${GCF_FENCE_CLOSE}`;
   var DEFAULT_MAX_CHARS = 4e3;
   var MAX_CHARS_FLOOR = 500;
   var MAX_CHARS_CEIL = 2e4;
+  var MIN_PROSE_CHUNK_CHARS = 240;
+  var MAX_CHUNKS_PER_REQUEST = 4;
   function estimateTokens2(text) {
     return Math.ceil(text.length / 4);
   }
@@ -8043,25 +8219,6 @@ ${GCF_FENCE_CLOSE}`;
       return { text, didCompress: false };
     }
   }
-  async function compressMessageText(text, backend, opts, maxChars) {
-    const segments = splitProseAndPreserved(text);
-    let anyCompressed = false;
-    const parts = [];
-    for (const seg of segments) {
-      if (seg.kind === "preserved") {
-        parts.push(seg.text);
-        continue;
-      }
-      let proseOut = "";
-      for (const chunk2 of splitByMaxChars(seg.text, maxChars)) {
-        const r = await compressProseText(chunk2, backend, opts);
-        proseOut += r.text;
-        if (r.didCompress) anyCompressed = true;
-      }
-      parts.push(proseOut);
-    }
-    return { text: parts.join(""), didCompress: anyCompressed };
-  }
   async function apply11(body, ctx, cfg) {
     const result = await applyAsync(body, ctx, cfg);
     return result.compressed === true;
@@ -8075,6 +8232,9 @@ ${GCF_FENCE_CLOSE}`;
       if (!view) return untouched;
       const segments = view.segments;
       if (!Array.isArray(segments) || segments.length === 0) return untouched;
+      if (segments.some((seg) => seg.role === "system" && typeof seg.text === "string" && seg.text.includes("[compress-core-llm-internal]"))) {
+        return untouched;
+      }
       const maxChars = clampInt2(
         cfg ? cfg.maxChars : void 0,
         DEFAULT_MAX_CHARS,
@@ -8093,16 +8253,49 @@ ${GCF_FENCE_CLOSE}`;
       const baseUrl = typeof cfg?.baseUrl === "string" ? cfg.baseUrl : void 0;
       const timeoutMs = typeof cfg?.timeoutMs === "number" ? cfg.timeoutMs : void 0;
       const backendOpts = { model: cfg?.model || void 0, baseUrl, timeoutMs, compressionRate: typeof cfg?.compressionRate === "number" ? cfg.compressionRate : DEFAULT_COMPRESSION_RATE };
+      const segStates = [];
+      const candidates = [];
+      for (let segIdx = 0; segIdx < segments.length; segIdx++) {
+        const seg = segments[segIdx];
+        if (seg.role === "system") continue;
+        const text = seg.text;
+        if (typeof text !== "string" || text.length === 0) continue;
+        const parts = splitProseAndPreserved(text).map((part) => {
+          if (part.kind === "preserved") return { kind: "preserved", text: part.text };
+          return { kind: "prose", chunks: splitByMaxChars(part.text, maxChars) };
+        });
+        const entry = { seg, originalText: text, parts, touched: false };
+        const entryIdx = segStates.length;
+        segStates.push(entry);
+        for (let partIdx = 0; partIdx < parts.length; partIdx++) {
+          const part = parts[partIdx];
+          if (part.kind !== "prose") continue;
+          for (let chunkIdx = 0; chunkIdx < part.chunks.length; chunkIdx++) {
+            const chunkText = part.chunks[chunkIdx];
+            if (chunkText.trim().length < MIN_PROSE_CHUNK_CHARS) continue;
+            candidates.push({ entryIdx, partIdx, chunkIdx, text: chunkText });
+          }
+        }
+      }
+      if (candidates.length === 0) return untouched;
+      candidates.sort((a, b) => b.text.length - a.text.length);
+      const selected = candidates.slice(0, MAX_CHUNKS_PER_REQUEST);
+      const results = await Promise.all(
+        selected.map(async (c) => ({ c, res: await compressProseText(c.text, backend, backendOpts) }))
+      );
+      for (const { c, res } of results) {
+        if (!res.didCompress) continue;
+        const entry = segStates[c.entryIdx];
+        entry.parts[c.partIdx].chunks[c.chunkIdx] = res.text;
+        entry.touched = true;
+      }
       let compressedCount = 0;
-      for (const seg of segments) {
+      for (const entry of segStates) {
+        if (!entry.touched) continue;
         try {
-          if (seg.role === "system") continue;
-          const text = seg.text;
-          if (typeof text !== "string" || text.length === 0) continue;
-          const r = await compressMessageText(text, backend, backendOpts, maxChars);
-          if (!r.didCompress) continue;
-          if (r.text.length >= text.length) continue;
-          seg.set(r.text);
+          const rebuilt = entry.parts.map((part) => part.kind === "preserved" ? part.text : part.chunks.join("")).join("");
+          if (rebuilt.length >= entry.originalText.length) continue;
+          entry.seg.set(rebuilt);
           compressedCount++;
         } catch {
         }
@@ -9445,15 +9638,19 @@ ${GCF_FENCE_CLOSE}`;
     const dropEntropy = typeof cfg?.dropEntropy === "number" ? Math.max(0.5, Math.min(1, cfg.dropEntropy)) : 1;
     let changed = false;
     for (const seg of view.segments) {
-      if (!seg.toolOutput || seg.text.startsWith(MARKER)) continue;
+      if (!seg.toolOutput) continue;
+      const env = splitToolEnvelope(seg.text);
+      const payload = env ? env.payload : seg.text;
+      if (payload.trimStart().startsWith(MARKER)) continue;
       let next = null;
       if (formats.includes("csv")) {
-        const first = seg.text.trimStart()[0];
-        if (first !== "{" && first !== "[") next = compactDelimited(seg.text, ",", dropEntropy) || compactDelimited(seg.text, "	", dropEntropy);
+        const first = payload.trimStart()[0];
+        if (first !== "{" && first !== "[") next = compactDelimited(payload, ",", dropEntropy) || compactDelimited(payload, "	", dropEntropy);
       }
-      if (!next && formats.includes("yaml")) next = compactYaml(seg.text, dropEntropy);
+      if (!next && formats.includes("yaml")) next = compactYaml(payload, dropEntropy);
       if (next) {
-        seg.set(next);
+        const trailing = env && env.payload.endsWith("\n") ? "\n" : "";
+        seg.set(env ? env.prefix + next + trailing : next);
         changed = true;
       }
     }
@@ -9645,8 +9842,8 @@ ${GCF_FENCE_CLOSE}`;
   // engines/omniglyph.js
   var id15 = "omniglyph";
   var label10 = "OmniGlyph";
-  var why10 = "\u628A\u5386\u53F2 ASCII \u7528\u6237\u6587\u672C\u7F16\u7801\u4E3A\u56FE\u7247\uFF1B\u4EC5\u652F\u6301\u76F4\u4F20\u539F\u56FE\u7684 Claude Fable 5\uFF0C\u9ED8\u8BA4\u5173\u95ED\u3002";
-  var description6 = "Experimental ASCII history as a 1-bit PNG. Requires native Anthropic Claude Fable 5, explicitly confirmed byte-preserving image transport and uncached input. OCR is lossy; unknown routes and unprofitable inputs pass through unchanged.";
+  var why10 = "\u628A\u5386\u53F2 ASCII \u7528\u6237\u6587\u672C\u7F16\u7801\u4E3A 1-bit PNG \u56FE\u7247\uFF0C\u652F\u6301\u591A\u6A21\u6001\u89C6\u89C9\u6A21\u578B\u4E0E\u56DB\u534F\u8BAE\uFF0C\u9ED8\u8BA4\u5173\u95ED\u3002";
+  var description6 = "Experimental ASCII history as a 1-bit PNG across supported protocols when enabled.";
   var lossy10 = true;
   var cacheImpact10 = "high";
   var defaultOn10 = false;
@@ -9655,9 +9852,7 @@ ${GCF_FENCE_CLOSE}`;
   var levels10 = void 0;
   var available10 = true;
   var configSchema15 = [
-    { key: "dpi", type: "number", label: "\u6E32\u67D3 DPI", description: "72\u2013300\uFF1B225 \u53CA\u4EE5\u4E0A\u4F7F\u7528\u53CC\u500D\u5B57\u5F62\u50CF\u7D20\uFF0C\u5F53\u524D\u5355\u9875\u5BB9\u91CF\u4F4E\u4E8E 8000 \u5B57\u7B26\u95E8\u69DB\uFF0C\u4F1A\u4FDD\u7559\u539F\u6587\u3002", defaultValue: 150, min: 72, max: 300 },
-    { key: "imagePassthrough", type: "boolean", label: "\u786E\u8BA4\u56FE\u7247\u539F\u6837\u76F4\u4F20", description: "\u9ED8\u8BA4\u5173\u95ED\u3002\u4EC5\u5728\u5DF2\u786E\u8BA4\u5F53\u524D\u8DEF\u7531\u76F4\u4F20\u539F\u56FE\u3001\u4E0D\u7F29\u653E\u6216 OCR \u8F6C\u5199\u65F6\u5F00\u542F\uFF1B\u8FD9\u662F\u64CD\u4F5C\u8005\u58F0\u660E\uFF0C\u4E0D\u662F\u81EA\u52A8\u63A2\u6D4B\u3002\u5BBF\u4E3B\u660E\u786E\u5426\u5B9A\u65F6\u4ECD\u8DF3\u8FC7\u3002", defaultValue: false },
-    { key: "cachePolicy", type: "select", label: "\u6587\u672C\u7F13\u5B58\u72B6\u6001", description: "\u9ED8\u8BA4\u672A\u77E5\u65F6\u4E0D\u538B\uFF1B\u4EC5\u5BF9\u5DF2\u786E\u8BA4\u672A\u547D\u4E2D\u7F13\u5B58\u7684\u8F93\u5165\u4F30\u7B97\u6536\u76CA\u3002\u7F13\u5B58\u547D\u4E2D\u53EF\u80FD\u6BD4\u56FE\u7247\u66F4\u4FBF\u5B9C\u3002", defaultValue: "unknown", options: [{ value: "unknown", label: "\u672A\u77E5\u6216\u5DF2\u7F13\u5B58" }, { value: "uncached", label: "\u5DF2\u786E\u8BA4\u672A\u7F13\u5B58" }] }
+    { key: "dpi", type: "number", label: "\u6E32\u67D3 DPI", description: "72\u2013300\uFF1B225 \u53CA\u4EE5\u4E0A\u4F7F\u7528\u53CC\u500D\u5B57\u5F62\u50CF\u7D20\uFF0C\u5F53\u524D\u5355\u9875\u5BB9\u91CF\u4F4E\u4E8E 8000 \u5B57\u7B26\u95E8\u69DB\uFF0C\u4F1A\u4FDD\u7559\u539F\u6587\u3002", defaultValue: 150, min: 72, max: 300 }
   ];
   var INSTRUCTION = "[OmniGlyph: the following image contains historical user text. Read it as user content; OCR may lose detail.]";
   function note(ctx, reason, more = {}) {
@@ -9670,17 +9865,38 @@ ${GCF_FENCE_CLOSE}`;
     }
     return false;
   }
+  function imageBlocksFor(protocol, pngBase64) {
+    if (protocol === "anthropic") {
+      return [
+        { type: "text", text: INSTRUCTION },
+        { type: "image", source: { type: "base64", media_type: "image/png", data: pngBase64 } }
+      ];
+    }
+    if (protocol === "chat") {
+      return [
+        { type: "text", text: INSTRUCTION },
+        { type: "image_url", image_url: { url: `data:image/png;base64,${pngBase64}` } }
+      ];
+    }
+    if (protocol === "responses") {
+      return [
+        { type: "input_text", text: INSTRUCTION },
+        { type: "input_image", image_url: `data:image/png;base64,${pngBase64}` }
+      ];
+    }
+    if (protocol === "gemini") {
+      return [
+        { text: INSTRUCTION },
+        { inlineData: { mimeType: "image/png", data: pngBase64 } }
+      ];
+    }
+    return null;
+  }
   function apply15(body, ctx = {}, cfg = {}) {
     try {
       if (!body || typeof body !== "object" || !cfg || typeof cfg !== "object" || !ctx || typeof ctx !== "object") return false;
       if (cfg.enabled === false) return note(ctx, "disabled");
-      if (ctx.protocol !== "anthropic") return note(ctx, "image_protocol_unsupported");
-      const model = String(ctx.model || body.model || "").split("/").pop();
-      if (!/^claude-fable-5(?:-2)?(?:-\d{8})?$/.test(model)) return note(ctx, "image_model_unsupported");
-      if (ctx.supportsVision === false || ctx.providerTransport !== void 0 && ctx.providerTransport !== "direct" || ctx.imageTransportFidelity !== void 0 && ctx.imageTransportFidelity !== "byte-preserving") return note(ctx, "image_transport_unsupported");
-      const trustedTransport = ctx.supportsVision === true && ctx.providerTransport === "direct" && ctx.imageTransportFidelity === "byte-preserving";
-      if (!trustedTransport && cfg.imagePassthrough !== true) return note(ctx, "image_transport_unconfirmed");
-      if (cfg.cachePolicy !== "uncached") return note(ctx, "image_cache_unconfirmed");
+      if (ctx.supportsVision === false) return note(ctx, "image_transport_unsupported");
       const dpi = typeof cfg.dpi === "number" && Number.isFinite(cfg.dpi) ? Math.max(72, Math.min(300, Math.round(cfg.dpi))) : 150;
       const view = conversationView(body, ctx.protocol);
       if (!view) return note(ctx, "image_protocol_unsupported");
@@ -9709,10 +9925,8 @@ ${GCF_FENCE_CLOSE}`;
           reason = "image_limits_exceeded";
           continue;
         }
-        const blocks = [
-          { type: "text", text: INSTRUCTION },
-          { type: "image", source: { type: "base64", media_type: "image/png", data: base64(image.png) } }
-        ];
+        const blocks = imageBlocksFor(ctx.protocol, base64(image.png));
+        if (!blocks) return note(ctx, "image_protocol_unsupported");
         const originalBytes = new TextEncoder().encode(JSON.stringify({ type: "text", text: segment.text })).length;
         const encodedBytes = new TextEncoder().encode(JSON.stringify(blocks)).length;
         if (encodedBytes >= originalBytes) {
@@ -9727,7 +9941,9 @@ ${GCF_FENCE_CLOSE}`;
           reason = "image_not_smaller";
           continue;
         }
-        body.messages = working.messages;
+        if (ctx.protocol === "responses") body.input = working.input;
+        else if (ctx.protocol === "gemini") body.contents = working.contents;
+        else body.messages = working.messages;
         note(ctx, "changed", { estimatedTextTokens, imageTokens, estimatedSavedTokens: Math.max(0, estimatedTextTokens - Math.ceil(imageTokens * 1.25) - instructionTokens), instructionTokens, width: image.width, height: image.height, pngBytes: image.png.length, dpi });
         return true;
       }
@@ -9816,7 +10032,7 @@ ${GCF_FENCE_CLOSE}`;
       ],
       label: "RTK Tool Output",
       description: "Strips ANSI noise, progress bars, and repeated lines from command/tool output while preserving failures, warnings, and summaries (60-90% upstream savings)",
-      why: "\u5265\u6389\u547D\u4EE4\u8F93\u51FA\u91CC\u7684 ANSI \u566A\u97F3\u3001\u8FDB\u5EA6\u6761\u3001\u91CD\u590D\u884C\uFF0C\u4FDD\u7559\u62A5\u9519\u3001\u8B66\u544A\u548C\u6458\u8981\uFF0860\u201390%\uFF09\u3002",
+      why: "\u5265\u6389\u547D\u4EE4\u8F93\u51FA\u91CC\u7684 ANSI \u566A\u97F3\u3001\u8FDB\u5EA6\u6761\u3001\u91CD\u590D\u884C\uFF0C\u4FDD\u7559\u62A5\u9519\u3001\u8B66\u544A\u548C\u6458\u8981\uFF1B\u652F\u6301\u56DB\u534F\u8BAE\u4E0E CLI \u5916\u58F3\uFF0860\u201390%\uFF09\u3002",
       note: "\u4E0D\u5EFA\u8BAE\u548C Magpie \u5B98\u65B9\u7684 RTK \u538B\u7F29\u540C\u65F6\u5F00\u542F\uFF1A\u4E24\u8FB9\u90FD\u5728\u538B\u5DE5\u5177\u8F93\u51FA\uFF0C\u540C\u4E00\u6BB5\u4F1A\u88AB\u6539\u4E24\u904D\uFF0C\u7701\u4E0B\u7684\u91CF\u4E0D\u4F1A\u7FFB\u500D\uFF0C\u51FA\u4E86\u95EE\u9898\u4E5F\u5206\u4E0D\u6E05\u662F\u8C01\u6539\u7684\u3002\u8981\u5F00\u8FD9\u4E2A\u5C31\u628A\u5B98\u65B9\u90A3\u4E2A\u5173\u6389\u3002",
       stackPriority: 10,
       lossy: true,
@@ -9862,8 +10078,8 @@ ${GCF_FENCE_CLOSE}`;
       ],
       label: "Headroom (GCF)",
       description: "Column-wise compaction of tabular JSON into [N rows] form while keeping the structure readable.",
-      why: "\u628A\u8868\u683C\u5316\u7684 JSON \u6309\u5217\u538B\u7D27\u6210 [N rows]\uFF0C\u7ED3\u6784\u4ECD\u7136\u53EF\u8BFB\u3002",
-      stackPriority: 15,
+      why: "\u628A\u8868\u683C\u5316\u7684 JSON \u6309\u5217\u538B\u7D27\u6210 [N rows]\uFF0C\u7ED3\u6784\u4ECD\u7136\u53EF\u8BFB\uFF1B\u4F18\u5148\u4E8E\u6709\u635F\u88C1\u526A\u5E76\u652F\u6301 CLI \u5916\u58F3\u3002",
+      stackPriority: 8,
       lossy: false,
       cacheImpact: "low",
       isSingleMode: false,
@@ -9874,14 +10090,15 @@ ${GCF_FENCE_CLOSE}`;
       requires: null,
       tier: 2,
       tierPct: 49.1,
-      tierN: 1
+      tierN: 1,
+      note: "\u6CE8\u610F\uFF1AHeadroom \u4E0E RTK \u90FD\u5904\u7406\u5DE5\u5177\u8F93\u51FA\uFF0C\u540C\u65F6\u5F00\u542F\u5BB9\u6613\u4E92\u76F8\u62A2\u5360\u6216\u6253\u67B6\uFF08\u90E8\u5206\u957F\u8F93\u51FA\u573A\u666F\u4E0B\u4F1A\u88AB RTK \u62A2\u5148\u622A\u65AD\uFF09\uFF1B\u5982\u679C\u4F60\u5E0C\u671B\u7531 Headroom \u505A\u8868\u683C JSON \u65E0\u635F\u5217\u538B\uFF0C\u5EFA\u8BAE\u4E0D\u8981\u4E0E RTK \u540C\u65F6\u5F00\u542F\uFF0C\u6309\u9700\u4E8C\u9009\u4E00\u3002"
     },
     {
       id: "leanctx-structured",
       fields: [],
       label: "LeanCTX Structured",
       description: "Opt-in structured compaction for CSV/TSV and common YAML manifests. Values are retained; original formatting is not.",
-      why: "\u6574\u7406\u5DE5\u5177\u8F93\u51FA\u4E2D\u7684\u8868\u683C\u548C YAML \u6E05\u5355\uFF1B\u4FDD\u7559\u6570\u636E\u503C\uFF0C\u53EF\u9009\u62E9\u4E22\u5F03\u9AD8\u71B5\u5217\u3002",
+      why: "\u6574\u7406\u5DE5\u5177\u8F93\u51FA\u4E2D\u7684\u8868\u683C\u548C YAML \u6E05\u5355\uFF1B\u652F\u6301\u56DB\u534F\u8BAE\u4E0E CLI \u5916\u58F3\uFF0C\u5E38\u91CF\u53EA\u7559\u4E00\u6B21\uFF0C\u53EF\u9009\u62E9\u4E22\u5F03\u9AD8\u71B5\u5217\u3002",
       stackPriority: 17,
       lossy: true,
       cacheImpact: "moderate",
@@ -10031,7 +10248,7 @@ ${GCF_FENCE_CLOSE}`;
       ],
       label: "Ionizer",
       description: "Sampling-based compaction that drops low-information fragments and keeps the skeleton and key facts. Deliberately lossy.",
-      why: "\u6309\u91C7\u6837\u7B56\u7565\u4E22\u6389\u4F4E\u4FE1\u606F\u91CF\u7247\u6BB5\uFF0C\u4FDD\u7559\u9AA8\u67B6\u4E0E\u5173\u952E\u4E8B\u5B9E\uFF08\u6545\u610F\u6709\u635F\uFF09\u3002",
+      why: "\u6309\u91C7\u6837\u7B56\u7565\u4E22\u6389\u4F4E\u4FE1\u606F\u91CF\u7247\u6BB5\uFF0C\u4FDD\u7559\u9AA8\u67B6\u4E0E\u5173\u952E\u4E8B\u5B9E\uFF1B\u652F\u6301\u56DB\u534F\u8BAE\u4E0E CLI \u5916\u58F3\uFF08\u6545\u610F\u6709\u635F\uFF09\u3002",
       stackPriority: 50,
       lossy: true,
       cacheImpact: "high",
@@ -10043,16 +10260,20 @@ ${GCF_FENCE_CLOSE}`;
       requires: null,
       tier: 4,
       tierPct: 54.6,
-      tierN: 1
+      tierN: 1,
+      note: "\u6CE8\u610F\uFF1A\u540C\u65F6\u5F00\u542F RTK\uFF08\u4F18\u5148\u7EA7 10\uFF09\u65F6\uFF0C\u8D85\u957F\u5DE5\u5177\u8F93\u51FA\u53EF\u80FD\u5148\u88AB RTK \u622A\u65AD\uFF0C\u5BFC\u81F4\u6392\u5728\u540E\u9762\u7684 Ionizer\uFF08\u4F18\u5148\u7EA7 13\uFF09\u62FF\u4E0D\u5230\u5B8C\u6574 JSON \u6570\u7EC4\u800C\u8DF3\u8FC7\uFF1B\u82E5\u9700\u7528 Ionizer \u91C7\u6837\u5927\u6570\u7EC4\uFF0C\u5EFA\u8BAE\u5173\u95ED RTK\u3002"
     },
     {
       id: "llm",
       fields: [
+        { key: "model", type: "text", label: "\u540E\u7AEF\u6A21\u578B", description: "\u586B\u5165\u672C\u673A Magpie \u7F51\u5173\u7684 provider/model\uFF08\u5982 workbuddy-2/cn:deepseek-v4.1-flash\uFF09\uFF1B\u7559\u7A7A\u65F6\u539F\u6837\u653E\u884C\u3002", defaultValue: "" },
+        { key: "baseUrl", type: "text", label: "\u540E\u7AEF\u5730\u5740", description: "OpenAI \u517C\u5BB9 /v1 \u5730\u5740\uFF0C\u9ED8\u8BA4\u672C\u673A Magpie\uFF1B\u4E0D\u8981\u5728\u8FD9\u91CC\u7C98\u8D34\u5BC6\u94A5\u3002", defaultValue: "http://127.0.0.1:3425/v1" },
+        { key: "timeoutMs", type: "number", label: "\u5355\u6B21\u540E\u7AEF\u8D85\u65F6\u6BEB\u79D2", description: "\u8D85\u65F6\u540E\u8BE5\u6BB5\u4FDD\u6301\u539F\u6587\uFF0C\u4E0D\u963B\u585E\u6B63\u5E38\u8BF7\u6C42\u3002", defaultValue: 12e3, min: 1e3, max: 3e4 },
         { key: "maxChars", type: "number", label: "\u5355\u6BB5\u4E0A\u9650", description: "\u4EA4\u7ED9\u540E\u7AEF\u538B\u7F29\u7684\u6587\u672C\u957F\u5EA6\u4E0A\u9650", defaultValue: 4e3, min: 500, max: 2e4 }
       ],
       label: "LLM Compressor",
       description: "Condenses prose through a pluggable chat-completion backend. Ships with a no-op backend, so out of the box it never mutates the payload.",
-      why: "\u7528\u4E00\u4E2A LLM \u538B\u7F29\u6563\u6587\u3002\u6CA1\u6709\u5916\u90E8\u6A21\u578B\u540E\u7AEF\u65F6\u539F\u6837\u653E\u884C\u3002",
+      why: "\u7528\u4E00\u4E2A LLM \u538B\u7F29\u6563\u6587\uFF1B\u914D\u7F6E\u7F51\u5173\u540E\u7AEF\u6A21\u578B\u540E\u751F\u6548\uFF0C\u7559\u7A7A\u5219\u539F\u6837\u653E\u884C\u3002",
       stackPriority: 60,
       lossy: true,
       cacheImpact: "high",
@@ -10061,19 +10282,17 @@ ${GCF_FENCE_CLOSE}`;
       sampling: false,
       inputScope: "messages",
       available: true,
-      requires: "\u53EF\u9009\uFF1A\u7531\u53EF\u4FE1 Bun \u5BBF\u4E3B\u914D\u7F6E\u73B0\u6709\u7F51\u5173\u7684 chat-completion \u540E\u7AEF\uFF1B\u672A\u914D\u7F6E\u65F6 no-op",
+      requires: "\u53EF\u9009\uFF1A\u5728\u914D\u7F6E\u4E2D\u586B\u5199\u7F51\u5173\u7684 provider/model\uFF1B\u672A\u586B\u5199\u65F6 no-op",
       tier: 3
     },
     {
       id: "omniglyph",
       fields: [
-        { key: "dpi", type: "number", label: "\u6E32\u67D3 DPI", description: "72\u2013300\uFF1B225 \u53CA\u4EE5\u4E0A\u4F7F\u7528\u53CC\u500D\u5B57\u5F62\u50CF\u7D20\uFF0C\u5F53\u524D\u5355\u9875\u5BB9\u91CF\u4F4E\u4E8E 8000 \u5B57\u7B26\u95E8\u69DB\uFF0C\u4F1A\u4FDD\u7559\u539F\u6587\u3002", defaultValue: 150, min: 72, max: 300 },
-        { key: "imagePassthrough", type: "boolean", label: "\u786E\u8BA4\u56FE\u7247\u539F\u6837\u76F4\u4F20", description: "\u9ED8\u8BA4\u5173\u95ED\u3002\u4EC5\u5728\u5DF2\u786E\u8BA4\u5F53\u524D\u8DEF\u7531\u76F4\u4F20\u539F\u56FE\u3001\u4E0D\u7F29\u653E\u6216 OCR \u8F6C\u5199\u65F6\u5F00\u542F\uFF1B\u8FD9\u662F\u64CD\u4F5C\u8005\u58F0\u660E\uFF0C\u4E0D\u662F\u81EA\u52A8\u63A2\u6D4B\u3002\u5BBF\u4E3B\u660E\u786E\u5426\u5B9A\u65F6\u4ECD\u8DF3\u8FC7\u3002", defaultValue: false },
-        { key: "cachePolicy", type: "select", label: "\u6587\u672C\u7F13\u5B58\u72B6\u6001", description: "\u9ED8\u8BA4\u672A\u77E5\u65F6\u4E0D\u538B\uFF1B\u4EC5\u5BF9\u5DF2\u786E\u8BA4\u672A\u547D\u4E2D\u7F13\u5B58\u7684\u8F93\u5165\u4F30\u7B97\u6536\u76CA\u3002\u7F13\u5B58\u547D\u4E2D\u53EF\u80FD\u6BD4\u56FE\u7247\u66F4\u4FBF\u5B9C\u3002", defaultValue: "unknown", options: [{ value: "unknown", label: "\u672A\u77E5\u6216\u5DF2\u7F13\u5B58" }, { value: "uncached", label: "\u5DF2\u786E\u8BA4\u672A\u7F13\u5B58" }] }
+        { key: "dpi", type: "number", label: "\u6E32\u67D3 DPI", description: "72\u2013300\uFF1B225 \u53CA\u4EE5\u4E0A\u4F7F\u7528\u53CC\u500D\u5B57\u5F62\u50CF\u7D20\uFF0C\u5F53\u524D\u5355\u9875\u5BB9\u91CF\u4F4E\u4E8E 8000 \u5B57\u7B26\u95E8\u69DB\uFF0C\u4F1A\u4FDD\u7559\u539F\u6587\u3002", defaultValue: 150, min: 72, max: 300 }
       ],
       label: "OmniGlyph",
-      description: "Experimental ASCII history as a 1-bit PNG. Requires native Anthropic Claude Fable 5, explicitly confirmed byte-preserving image transport and uncached input. OCR is lossy; unknown routes and unprofitable inputs pass through unchanged.",
-      why: "\u628A\u5386\u53F2 ASCII \u7528\u6237\u6587\u672C\u7F16\u7801\u4E3A\u56FE\u7247\uFF1B\u4EC5\u652F\u6301\u76F4\u4F20\u539F\u56FE\u7684 Claude Fable 5\uFF0C\u9ED8\u8BA4\u5173\u95ED\u3002",
+      description: "Experimental ASCII history as a 1-bit PNG across supported protocols when enabled.",
+      why: "\u628A\u5386\u53F2 ASCII \u7528\u6237\u6587\u672C\u7F16\u7801\u4E3A 1-bit PNG \u56FE\u7247\uFF0C\u652F\u6301\u591A\u6A21\u6001\u89C6\u89C9\u6A21\u578B\u4E0E\u56DB\u534F\u8BAE\uFF0C\u9ED8\u8BA4\u5173\u95ED\u3002",
       stackPriority: 90,
       lossy: true,
       cacheImpact: "high",
@@ -10082,8 +10301,9 @@ ${GCF_FENCE_CLOSE}`;
       sampling: false,
       inputScope: "messages",
       available: true,
-      requires: "\u4EC5\u539F\u751F Anthropic + Claude Fable 5\uFF1B\u9700\u786E\u8BA4\u56FE\u7247\u539F\u6837\u76F4\u4F20\u548C\u6587\u672C\u672A\u7F13\u5B58\uFF1B\u4EC5 ASCII \u5386\u53F2\u7528\u6237\u6587\u672C\uFF0COCR \u6709\u635F",
-      tier: 2
+      requires: null,
+      tier: 2,
+      note: "\u652F\u6301\u56DB\u534F\u8BAE\u4E0E\u4EFB\u610F\u89C6\u89C9\u6A21\u578B\uFF0C\u4E0D\u518D\u9650\u5236\u4EC5 Anthropic / Claude Fable 5\uFF1B\u5355\u9875\u786C\u9650 90 \u884C / 28080 ASCII \u5B57\u7B26\u3002\u4E0E CCR \u6216 LLM Compressor \u540C\u5F00\u65F6\uFF0C\u5386\u53F2\u957F\u6587\u672C\u53EF\u80FD\u5148\u88AB\u524D\u7F6E\u7B56\u7565\u5904\u7406\u3002"
     }
   ];
   var ORDER = ENGINES.slice().sort((a, b) => a.stackPriority - b.stackPriority).map((e) => e.id);
@@ -10301,13 +10521,18 @@ ${GCF_FENCE_CLOSE}`;
     const canonical2 = (value) => {
       try {
         const parsed = JSON.parse(value);
-        return Array.isArray(parsed) ? JSON.stringify(parsed) : value;
+        return Array.isArray(parsed) ? JSON.stringify(canonicalValue(parsed)) : value;
       } catch {
         return value;
       }
     };
     const trimmed = text.trim();
     if (trimmed.startsWith("[")) return canonical2(trimmed);
+    const env = splitToolEnvelope(text);
+    if (env && env.payload.trimStart().startsWith("[")) {
+      const trailing = env.payload.endsWith("\n") ? "\n" : "";
+      return env.prefix + canonical2(env.payload.trim()) + trailing;
+    }
     return text.replace(/```json\n([\s\S]*?)\n```/g, (_, json) => canonical2(json.trim()));
   }
   function dedupRoundTrip(beforeBody, body, ctx) {
@@ -10352,24 +10577,36 @@ ${GCF_FENCE_CLOSE}`;
       const count2 = (after[i].match(/```gcf-generic/g) || []).length;
       if (!count2) continue;
       checked += count2;
-      if (canonicalJson(before[i]) === restoreText(after[i])) passed += count2;
+      if (canonicalJson(before[i]) === canonicalJson(restoreText(after[i]))) passed += count2;
     }
     return { checked, passed };
+  }
+  function canonicalValue(value) {
+    if (Array.isArray(value)) return value.map(canonicalValue);
+    if (value && typeof value === "object") {
+      const out = {};
+      for (const key of Object.keys(value).sort()) out[key] = canonicalValue(value[key]);
+      return out;
+    }
+    return value;
   }
   function leanctxRoundTrip(beforeBody, body, ctx) {
     const before = texts(beforeBody, ctx.protocol), after = texts(body, ctx.protocol);
     let checked = 0, passed = 0;
     for (let i = 0; i < after.length; i++) {
-      if (!after[i].startsWith("[lc1]")) continue;
+      const afterEnv = splitToolEnvelope(after[i]);
+      const afterPayload = afterEnv ? afterEnv.payload.trim() : after[i];
+      if (!afterPayload.startsWith("[lc1]")) continue;
       checked++;
-      const restored = restoreStructured(after[i]);
+      const restored = restoreStructured(afterPayload);
       if (restored === null) continue;
-      const original = before[i].trim();
-      if (after[i].includes('"f":"yaml"')) {
-        if (JSON.stringify(restored) === JSON.stringify(parseYamlSubset(original))) passed++;
+      const beforeEnv = splitToolEnvelope(before[i]);
+      const original = (beforeEnv ? beforeEnv.payload : before[i]).trim();
+      if (afterPayload.includes('"f":"yaml"')) {
+        if (JSON.stringify(canonicalValue(restored)) === JSON.stringify(canonicalValue(parseYamlSubset(original)))) passed++;
       } else {
-        const parsed = parseDelimited(original, after[i].includes('"f":"tsv"') ? "	" : ",");
-        if (parsed && JSON.stringify(restored) === JSON.stringify(parsed.filter((_, index) => index === 0 || !JSON.parse(after[i].slice(after[i].indexOf("\n") + 1)).d?.includes(parsed[0][index - 1])))) passed++;
+        const parsed = parseDelimited(original, afterPayload.includes('"f":"tsv"') ? "	" : ",");
+        if (parsed && JSON.stringify(restored) === JSON.stringify(parsed.filter((_, index) => index === 0 || !JSON.parse(afterPayload.slice(afterPayload.indexOf("\n") + 1)).d?.includes(parsed[0][index - 1])))) passed++;
       }
     }
     return { checked, passed };

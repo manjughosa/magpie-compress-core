@@ -60,19 +60,19 @@ export const available = true
 export const configSchema = [
   {
     key: "model",
-    type: "select",
+    type: "text",
     label: "后端模型",
-    description: "仅在可信 Bun 宿主中使用；选择现有网关的 provider/model。未配置时 no-op。",
+    description: "填入本机 Magpie 网关的 provider/model（如 workbuddy-2/cn:deepseek-v4.1-flash）；留空时原样放行。",
     defaultValue: "",
-    options: [],
+    placeholder: "provider/model，如 workbuddy-2/cn:deepseek-v4.1-flash",
   },
   {
     key: "baseUrl",
-    type: "select",
+    type: "text",
     label: "后端地址",
     description: "OpenAI 兼容 /v1 地址，默认本机 Magpie；不要在这里粘贴密钥。",
     defaultValue: "http://127.0.0.1:3425/v1",
-    options: [{ value: "http://127.0.0.1:3425/v1", label: "本机 Magpie" }],
+    placeholder: "http://127.0.0.1:3425/v1",
   },
   {
     key: "timeoutMs",
@@ -123,6 +123,8 @@ const DEFAULT_COMPRESSION_RATE = 0.5
 const DEFAULT_MAX_CHARS = 4000
 const MAX_CHARS_FLOOR = 500
 const MAX_CHARS_CEIL = 20000
+const MIN_PROSE_CHUNK_CHARS = 240
+const MAX_CHUNKS_PER_REQUEST = 4
 
 function estimateTokens(text) {
   return Math.ceil(text.length / 4)
@@ -410,6 +412,9 @@ export async function applyAsync(body, ctx, cfg) {
     if (!view) return untouched
     const segments = view.segments
     if (!Array.isArray(segments) || segments.length === 0) return untouched
+    if (segments.some(seg => seg.role === "system" && typeof seg.text === "string" && seg.text.includes("[compress-core-llm-internal]"))) {
+      return untouched
+    }
 
     const maxChars = clampInt(
       cfg ? cfg.maxChars : undefined,
@@ -429,20 +434,59 @@ export async function applyAsync(body, ctx, cfg) {
     }
 
     const backend = resolveBackend()
-  const baseUrl = typeof cfg?.baseUrl === "string" ? cfg.baseUrl : undefined
-  const timeoutMs = typeof cfg?.timeoutMs === "number" ? cfg.timeoutMs : undefined
-  const backendOpts = { model: cfg?.model || undefined, baseUrl, timeoutMs, compressionRate: typeof cfg?.compressionRate === "number" ? cfg.compressionRate : DEFAULT_COMPRESSION_RATE }
+    const baseUrl = typeof cfg?.baseUrl === "string" ? cfg.baseUrl : undefined
+    const timeoutMs = typeof cfg?.timeoutMs === "number" ? cfg.timeoutMs : undefined
+    const backendOpts = { model: cfg?.model || undefined, baseUrl, timeoutMs, compressionRate: typeof cfg?.compressionRate === "number" ? cfg.compressionRate : DEFAULT_COMPRESSION_RATE }
+
+    const segStates = []
+    const candidates = []
+    for (let segIdx = 0; segIdx < segments.length; segIdx++) {
+      const seg = segments[segIdx]
+      if (seg.role === "system") continue
+      const text = seg.text
+      if (typeof text !== "string" || text.length === 0) continue
+      const parts = splitProseAndPreserved(text).map((part) => {
+        if (part.kind === "preserved") return { kind: "preserved", text: part.text }
+        return { kind: "prose", chunks: splitByMaxChars(part.text, maxChars) }
+      })
+      const entry = { seg, originalText: text, parts, touched: false }
+      const entryIdx = segStates.length
+      segStates.push(entry)
+      for (let partIdx = 0; partIdx < parts.length; partIdx++) {
+        const part = parts[partIdx]
+        if (part.kind !== "prose") continue
+        for (let chunkIdx = 0; chunkIdx < part.chunks.length; chunkIdx++) {
+          const chunkText = part.chunks[chunkIdx]
+          if (chunkText.trim().length < MIN_PROSE_CHUNK_CHARS) continue
+          candidates.push({ entryIdx, partIdx, chunkIdx, text: chunkText })
+        }
+      }
+    }
+
+    if (candidates.length === 0) return untouched
+
+    candidates.sort((a, b) => b.text.length - a.text.length)
+    const selected = candidates.slice(0, MAX_CHUNKS_PER_REQUEST)
+    const results = await Promise.all(
+      selected.map(async (c) => ({ c, res: await compressProseText(c.text, backend, backendOpts) }))
+    )
+
+    for (const { c, res } of results) {
+      if (!res.didCompress) continue
+      const entry = segStates[c.entryIdx]
+      entry.parts[c.partIdx].chunks[c.chunkIdx] = res.text
+      entry.touched = true
+    }
 
     let compressedCount = 0
-    for (const seg of segments) {
+    for (const entry of segStates) {
+      if (!entry.touched) continue
       try {
-        if (seg.role === "system") continue
-        const text = seg.text
-        if (typeof text !== "string" || text.length === 0) continue
-        const r = await compressMessageText(text, backend, backendOpts, maxChars)
-        if (!r.didCompress) continue
-        if (r.text.length >= text.length) continue
-        seg.set(r.text)
+        const rebuilt = entry.parts
+          .map((part) => (part.kind === "preserved" ? part.text : part.chunks.join("")))
+          .join("")
+        if (rebuilt.length >= entry.originalText.length) continue
+        entry.seg.set(rebuilt)
         compressedCount++
       } catch {
         // 单片段失败不影响其它片段

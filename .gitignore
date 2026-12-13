@@ -11,6 +11,7 @@ page/captures/
 page/captures-index.js
 page/compress-stats.js
 page/compress-ccr-status.js
+page/compress-models.js
 # Local safety nets: timestamped .bak copies and dated backup snapshots.
 *.bak
 *.bak.*

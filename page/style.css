@@ -119,8 +119,10 @@ body.panel { padding: 0 16px 20px; }
 .pipeline-step { display: inline-flex; align-items: center; gap: 5px; padding: 4px 7px; border-radius: var(--radius-sm); background: var(--pill); font-size: 11px; }
 .pipeline-step:not(:last-child)::after { content: "→"; color: var(--muted); margin-left: 5px; }
 .pipeline-step.is-off { opacity: 0.5; }
+.pipeline-step.is-conflict { background: rgba(255, 159, 10, 0.12); }
 .pipeline-num { color: var(--muted); font-family: var(--code); }
 .pipeline-off { font-size: 10px; }
+.pipeline-warn { font-size: 10px; color: #a05a00; }
 
 /* ═══ 分段控制器 ═══ */
 
@@ -455,7 +457,37 @@ body.panel { padding: 0 16px 20px; }
 
 .tag.ok { color: var(--green); background: color-mix(in srgb, var(--green) 12%, transparent); }
 .tag.warn { color: #a05a00; background: rgba(255, 159, 10, 0.14); }
+.tag.conflict { color: #9a4d00; background: rgba(255, 159, 10, 0.2); }
 .tag.muted { color: var(--muted); background: var(--pill); }
+
+.conflict-bar { display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; }
+.conflict-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 9px 12px;
+  border: 1px solid rgba(255, 159, 10, 0.35);
+  border-radius: var(--radius-md);
+  background: rgba(255, 159, 10, 0.08);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.conflict-msg { flex: 1 1 260px; color: var(--fg); }
+.conflict-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.conflict-btn {
+  height: 24px;
+  padding: 0 9px;
+  border: 1px solid rgba(160, 90, 0, 0.35);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  color: #9a4d00;
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+.conflict-btn:hover { background: rgba(255, 159, 10, 0.14); }
 
 /* 开关 */
 .sw {
@@ -593,6 +625,9 @@ input[type="text"]:focus,
 select:focus { border-color: var(--accent); }
 
 .num-in { width: 90px; text-align: right; font-variant-numeric: tabular-nums; }
+.model-picker { display: flex; flex-direction: column; gap: 6px; min-width: 240px; max-width: 340px; }
+.model-select,
+.model-input { width: 100%; }
 
 .multi { display: flex; flex-wrap: wrap; gap: 6px 12px; max-width: 320px; }
 .chk { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }

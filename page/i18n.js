@@ -62,7 +62,7 @@
     "请求体 JSON（工具输出、重复块）": "Request body JSON (tool output, repeated blocks)",
     "请求协议": "Request protocol",
     "Chat（OpenAI / 通用）": "Chat (OpenAI / generic)",
-    "Anthropic（Claude / OmniGlyph）": "Anthropic (Claude / OmniGlyph)",
+    "Anthropic（Claude）": "Anthropic (Claude)",
     "Responses（Codex）": "Responses (Codex)",
     "选择策略": "Choose a strategy",
     "输入原文": "Input text",

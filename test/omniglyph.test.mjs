@@ -11,7 +11,7 @@ import { presetStrategies } from "../catalog.js"
 
 export const name = "omniglyph"
 const BIG = "Historical context: alpha beta gamma delta epsilon; preserve the original order and numbers 12345. ".repeat(170)
-const CONFIG = { imagePassthrough: true, cachePolicy: "uncached" }
+const CONFIG = {}
 const context = more => ({ protocol: "anthropic", model: "claude-fable-5", state: {}, ...more })
 const body = () => ({ model: "claude-fable-5", system: "Never change the system contract.", messages: [
   { role: "user", content: BIG }, { role: "assistant", content: "Acknowledged." }, { role: "user", content: "What did it say?" },
@@ -59,7 +59,7 @@ export function run() {
   check("OG registry all paths", REGISTRY.has("omniglyph") && PORTED_IDS.includes("omniglyph") && PIPELINE.some(e => e.id === "omniglyph"))
   check("OG lossy and default off", REGISTRY.get("omniglyph").lossy === true && DEFAULT_STRATEGIES.omniglyph === false && presetStrategies("safe").omniglyph === false)
   check("OG atlas subset SHA-256", createHash("sha256").update(ASCII_PIXELS).digest("hex") === "0b876fd628d1a511cb59c89f5749247904386bccea656dff3987fbb763090edd")
-  check("OG schemas real safety controls", configSchema.map(f => f.key).join(",") === "dpi,imagePassthrough,cachePolicy")
+  check("OG schemas real safety controls", configSchema.map(f => f.key).join(",") === "dpi")
   const glyph = renderAscii("A", 150), decoded = decode(glyph.png)
   check("OG A dimensions and DPI", decoded.width === 13 && decoded.height === 16 && Math.abs(decoded.dpi - 150) < 0.02)
   const rows = Array.from({length:8}, (_,y) => Array.from({length:5},(_,x)=>decoded.pixel(x+4,y+4)?".":"#").join(""))
@@ -91,17 +91,31 @@ export function run() {
   check("OG text block transforms", apply(blocks, context(), CONFIG))
   check("OG neighboring tool output/cache boundary preserved", blocks.messages[0].content[0].text === "prefix" && blocks.messages[0].content[2].cache_control?.type === "ephemeral" && blocks.messages[0].content[3].type === "tool_result" && blocks.messages[0].content[3].content === BIG)
 
-  unchanged("default route", body(), context(), {}, "image_transport_unconfirmed")
-  unchanged("unknown cache", body(), context(), {imagePassthrough:true}, "image_cache_unconfirmed")
-  unchanged("cached input", body(), context(), {...CONFIG,cachePolicy:"cached"}, "image_cache_unconfirmed")
   unchanged("no vision", body(), context({supportsVision:false}), CONFIG, "image_transport_unsupported")
-  unchanged("proxy", body(), context({providerTransport:"proxy"}), CONFIG, "image_transport_unsupported")
-  unchanged("resizing", body(), context({imageTransportFidelity:"resized"}), CONFIG, "image_transport_unsupported")
-  unchanged("unsupported model", body(), context({model:"claude-opus-4-7"}), CONFIG, "image_model_unsupported")
-  unchanged("spoofed model suffix", body(), context({model:"claude-fable-5-unsafe"}), CONFIG, "image_model_unsupported")
-  for (const protocol of ["chat","responses","gemini","unknown"]) unchanged(protocol, body(), context({protocol}), CONFIG, "image_protocol_unsupported")
-  const verified = body()
-  check("OG trustworthy route context accepted", apply(verified, context({supportsVision:true,providerTransport:"direct",imageTransportFidelity:"byte-preserving"}), {cachePolicy:"uncached"}))
+  unchanged("unknown protocol", body(), context({protocol:"unknown"}), CONFIG, "image_protocol_unsupported")
+
+  // Cross-protocol + non-Fable model coverage with default empty config {}
+  const chatSample = { model: "workbuddy-2/cn:deepseek-v4.1-flash", messages: [
+    { role: "system", content: "sys" },
+    { role: "user", content: BIG },
+    { role: "assistant", content: "ok" },
+    { role: "user", content: "next" },
+  ] }
+  check("OG chat protocol + DeepSeek model transforms with default config", apply(chatSample, context({ protocol: "chat", model: "workbuddy-2/cn:deepseek-v4.1-flash" }), {}) === true && chatSample.messages[1].content[1]?.type === "image_url")
+
+  const respSample = { model: "gpt-5.4", instructions: "sys", input: [
+    { type: "message", role: "user", content: [{ type: "input_text", text: BIG }] },
+    { type: "message", role: "assistant", content: [{ type: "output_text", text: "ok" }] },
+    { type: "message", role: "user", content: [{ type: "input_text", text: "next" }] },
+  ] }
+  check("OG responses protocol + GPT model transforms with default config", apply(respSample, context({ protocol: "responses", model: "gpt-5.4" }), {}) === true && respSample.input[0].content[1]?.type === "input_image")
+
+  const gemSample = { model: "gemini-4-neon", systemInstruction: { parts: [{ text: "sys" }] }, contents: [
+    { role: "user", parts: [{ text: BIG }] },
+    { role: "model", parts: [{ text: "ok" }] },
+    { role: "user", parts: [{ text: "next" }] },
+  ] }
+  check("OG gemini protocol + Gemini model transforms with default config", apply(gemSample, context({ protocol: "gemini", model: "gemini-4-neon" }), {}) === true && gemSample.contents[0].parts[1]?.inlineData?.mimeType === "image/png")
   for (const [label, text] of [["short","short"],["unicode",BIG+"中文"],["guard marker",BIG+"\u0000pcc:0\u0000"],["control",BIG+"\u001b"],["too long",BIG.repeat(3)],["blank", " ".repeat(12000)],["too many rows",("abcdefghi\n").repeat(1000)]]) {
     const b=body(); b.messages[0].content=text; unchanged(label,b)
   }
@@ -132,7 +146,7 @@ export function run() {
   for (const bad of [null, undefined, 1, "x", {}, {messages:"x"}]) {
     let ok=true; try {apply(bad,context(),CONFIG)} catch {ok=false} check("OG malformed input never throws "+JSON.stringify(bad),ok)
   }
-  unchanged("frozen context",body(),Object.freeze({protocol:"chat"}),CONFIG)
+  check("OG frozen context transforms safely without throwing", apply(body(),Object.freeze({protocol:"chat"}),CONFIG) === true)
   const options={strategies:Object.fromEntries(PIPELINE.map(e=>[e.id,false])),preserve:{system:true,lastTurns:1}}
   options.strategies.omniglyph={enabled:true,...CONFIG}
   const guarded=body(),guardSnapshot=clone(guarded)

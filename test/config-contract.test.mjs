@@ -151,7 +151,7 @@ export function run() {
     for (const meta of ported) {
       for (const f of REGISTRY.get(meta.id).configSchema || []) {
         if (!f || typeof f.key !== "string" || !f.key) { bad.push(`${meta.id}:<no key>`); continue }
-        if (!["number", "boolean", "select", "multiselect"].includes(f.type)) bad.push(`${meta.id}.${f.key}:type=${f.type}`)
+        if (!["number", "boolean", "select", "multiselect", "text"].includes(f.type)) bad.push(`${meta.id}.${f.key}:type=${f.type}`)
         if (typeof f.label !== "string" || !f.label) bad.push(`${meta.id}.${f.key}:no label`)
         if (f.defaultValue === undefined) bad.push(`${meta.id}.${f.key}:no defaultValue`)
         if (f.type === "number" && (typeof f.min !== "number" || typeof f.max !== "number")) {

@@ -112,9 +112,51 @@
         wrap.append(lab)
       })
       ctl.append(wrap)
+    } else if (field.type === "text" && (field.key === "model" || Array.isArray(field.suggestions))) {
+      var wrapModel = el("div", "model-picker")
+      var currentVal = value == null ? "" : String(value)
+      var rawList = Array.isArray(field.suggestions) ? field.suggestions : []
+      var selModel = document.createElement("select")
+      selModel.className = "model-select"
+      selModel.setAttribute("aria-label", field.label)
+      var emptyOp = document.createElement("option")
+      emptyOp.value = ""
+      emptyOp.textContent = (T && T.config === "Parameters") ? "(blank / off)" : "(留空不启用)"
+      selModel.append(emptyOp)
+      var seen = { "": true }
+      var addModelOpt = function (id) {
+        if (!id || seen[id]) return
+        seen[id] = true
+        var op = document.createElement("option")
+        op.value = id
+        op.textContent = id
+        selModel.append(op)
+      }
+      rawList.forEach(addModelOpt)
+      if (currentVal && !seen[currentVal]) addModelOpt(currentVal)
+      selModel.value = currentVal
+      var txtModel = document.createElement("input")
+      txtModel.type = "text"
+      txtModel.className = "model-input"
+      if (field.placeholder) txtModel.placeholder = field.placeholder
+      txtModel.value = currentVal
+      selModel.addEventListener("change", function () {
+        txtModel.value = selModel.value
+        onChange(selModel.value)
+      })
+      txtModel.addEventListener("change", function () {
+        var next = txtModel.value.trim()
+        txtModel.value = next
+        if (next && !seen[next]) addModelOpt(next)
+        selModel.value = next
+        onChange(next)
+      })
+      wrapModel.append(selModel, txtModel)
+      ctl.append(wrapModel)
     } else {
       var txt = document.createElement("input")
       txt.type = "text"
+      if (field.placeholder) txt.placeholder = field.placeholder
       txt.value = value == null ? "" : value
       txt.addEventListener("change", function () { onChange(txt.value) })
       ctl.append(txt)
@@ -162,6 +204,16 @@
     nameLine.append(el("span", "name", c.label))
     nameLine.append(tag(c.badge, c.tone))
     if (c.tier) nameLine.append(tierChip(c, ctx.T))
+    if (Array.isArray(c.conflicts) && c.conflicts.length) {
+      var seenConflict = {}
+      c.conflicts.forEach(function (entry) {
+        if (!entry || !entry.badge || seenConflict[entry.badge]) return
+        seenConflict[entry.badge] = true
+        var badgeEl = tag(entry.badge, "conflict")
+        if (entry.message) badgeEl.title = entry.message
+        nameLine.append(badgeEl)
+      })
+    }
     who.append(nameLine, el("div", "sub", c.why))
 
     var val = el("div", "val")
@@ -279,6 +331,35 @@
     host.append(table)
   }
 
+  function conflicts(host, items, onDisable) {
+    if (!host) return
+    clear(host)
+    if (!Array.isArray(items) || !items.length) {
+      host.hidden = true
+      return
+    }
+    host.hidden = false
+    items.forEach(function (item) {
+      var box = el("div", "conflict-item")
+      box.append(el("span", "conflict-msg", item.message || ""))
+      if (Array.isArray(item.actions) && item.actions.length) {
+        var actions = el("div", "conflict-actions")
+        item.actions.forEach(function (act) {
+          var btn = el("button", "conflict-btn", act.label || "")
+          btn.type = "button"
+          btn.addEventListener("click", function () {
+            if (typeof onDisable === "function" && Array.isArray(act.disable)) {
+              onDisable(act.disable)
+            }
+          })
+          actions.append(btn)
+        })
+        box.append(actions)
+      }
+      host.append(box)
+    })
+  }
+
   globalThis.CompressUI = {
     el: el,
     clear: clear,
@@ -286,6 +367,7 @@
     switchButton: switchButton,
     meter: meter,
     fieldControl: fieldControl,
+    conflicts: conflicts,
     rows: rows,
     recent: recent,
   }

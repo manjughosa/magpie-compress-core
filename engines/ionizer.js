@@ -24,7 +24,7 @@
 //   6. 零依赖：只用相对 import，无 Node API、无 fetch、无定时器；apply 全程 try/catch
 //      fail-open（含单个片段级 try/catch，一个数组坏了不影响其它）。
 
-import { conversationView } from "../adapter.js"
+import { conversationView, splitToolEnvelope } from "../adapter.js"
 
 // ─── 元数据（catalog.js 是面板真源；stackPriority 取源码明确值 13）──────────────
 export const id = "ionizer"
@@ -205,7 +205,15 @@ function clampSampleRate(value) {
  */
 export function ionizeSegmentText(text, sampleRate) {
   const trimmed = text.trimStart()
-  if (trimmed.length === 0 || trimmed.charCodeAt(0) !== 91 /* "[" */) return null
+  if (trimmed.length === 0 || trimmed.charCodeAt(0) !== 91 /* "[" */) {
+    const env = splitToolEnvelope(text)
+    if (!env || !env.payload.trimStart().startsWith("[")) return null
+    const inner = ionizeSegmentText(env.payload, sampleRate)
+    if (inner === null) return null
+    const trailing = env.payload.endsWith("\n") && !inner.endsWith("\n") ? "\n" : ""
+    const wrapped = env.prefix + inner + trailing
+    return wrapped.length < text.length ? wrapped : null
+  }
 
   let parsed
   try {

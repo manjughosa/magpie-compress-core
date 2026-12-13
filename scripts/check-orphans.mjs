@@ -53,7 +53,7 @@ for (const page of ["page/index.html", "page/settings.html", "page/usage.html"])
   const html = text.get(page)
   if (!html) continue
   for (const match of html.matchAll(/<script[^>]+src="([^"]+)"/g)) {
-    const src = match[1]
+    const src = match[1].split("?")[0]
     if (src.startsWith("_magpie/") || /^https?:/.test(src)) continue
     const target = join(root, "page", src)
     if (!files.includes(target)) note("MISSING_ASSET", page, `引用的 ${src} 不在磁盘`)

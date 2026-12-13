@@ -23,7 +23,9 @@
 
 import { encodeGeneric } from "./gcf/encode.js"
 import { decodeGeneric } from "./gcf/decode.js"
-import { conversationView } from "../adapter.js"
+import { conversationView, splitToolEnvelope } from "../adapter.js"
+
+export { splitToolEnvelope }
 
 const DEFAULT_MIN_ROWS = 8
 
@@ -70,7 +72,7 @@ export function tryCompactJson(jsonStr, minRows = DEFAULT_MIN_ROWS) {
 
 /**
  * Process a single text string: try to compact it as a whole JSON array,
- * or find and compact any ```json fenced blocks inside it.
+ * inside a recognized CLI shell envelope, or in ```json fenced blocks.
  */
 export function crushText(text, minRows = DEFAULT_MIN_ROWS) {
   // 1. Try the whole string as a JSON array first
@@ -78,6 +80,19 @@ export function crushText(text, minRows = DEFAULT_MIN_ROWS) {
   if (trimmed.startsWith("[")) {
     const compacted = tryCompactJson(text.trim(), minRows)
     if (compacted !== null) return compacted
+  }
+
+  // 1b. Try unwrapped JSON array inside Codex / Agy shell envelopes
+  const env = splitToolEnvelope(text)
+  if (env) {
+    const payloadTrim = env.payload.trim()
+    if (payloadTrim.startsWith("[")) {
+      const compacted = tryCompactJson(payloadTrim, minRows)
+      if (compacted !== null) {
+        const trailing = env.payload.endsWith("\n") ? "\n" : ""
+        return env.prefix + compacted + trailing
+      }
+    }
   }
 
   // 2. Try to compact ```json fenced blocks inside the text

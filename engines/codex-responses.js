@@ -361,7 +361,7 @@ export function apply(body, ctx, cfg) {
       continue
     }
     const content = raw.output
-    if (typeof content !== "string") continue
+    if (typeof content !== "string" || content.includes("```gcf-generic")) continue
     const next = rewriteText(content, config)
     if (next === null) continue
     raw.output = next

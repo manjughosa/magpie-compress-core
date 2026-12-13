@@ -214,6 +214,7 @@
     paintCcrStatusBar()
     paintMeter()
     paintPipeline()
+    paintConflicts()
     paintRows()
     paintAdvanced()
     paintSessions()
@@ -281,18 +282,41 @@
     if (!host) return
     U.clear(host)
     var enabled = strategies()
+    var byStrategy = V.conflicts ? V.conflicts(enabled, lang).byStrategy : {}
     V.engines().slice().sort(function (a, b) { return a.stackPriority - b.stackPriority }).forEach(function (engine) {
       var on = enabled[engine.id] === true
-      var step = U.el("li", "pipeline-step" + (on ? " is-on" : " is-off"))
+      var hints = on && byStrategy[engine.id]
+        ? byStrategy[engine.id].map(function (c) { return c.pipelineHint }).filter(Boolean)
+        : []
+      var step = U.el("li", "pipeline-step" + (on ? " is-on" : " is-off") + (hints.length ? " is-conflict" : ""))
       step.append(U.el("span", "pipeline-num", String(engine.stackPriority)), U.el("span", "pipeline-name", engine.label))
       if (!on) step.append(U.el("span", "pipeline-off", engine.available === false ? pick("依赖未配置", "dependency not configured") : pick("未启用", "not enabled")))
+      else if (hints.length) step.append(U.el("span", "pipeline-warn", hints[0]))
       host.append(step)
+    })
+  }
+
+  function paintConflicts() {
+    var host = $("conflicts")
+    if (!host || !V.conflicts || !U.conflicts) return
+    var report = V.conflicts(strategies(), lang)
+    U.conflicts(host, report.items, function (ids) {
+      var all = strategies()
+      ids.forEach(function (id) {
+        if (Object.prototype.hasOwnProperty.call(all, id)) all[id] = false
+      })
+      options.strategies = all
+      state.pinned = null
+      save({ strategies: all })
+      safePaint()
     })
   }
 
   function paintRows() {
     var host = $("rows")
     if (!host) return
+    var active = document.activeElement
+    if (active && host.contains(active) && /^(INPUT|SELECT|TEXTAREA)$/.test(active.tagName)) return
     U.rows(host, V.cards(strategies(), statsSummary(), lang), {
       T: T,
       open: state.open,
@@ -358,6 +382,7 @@
     { id: "statsScript", file: "compress-stats.js" },
     { id: "capturesScript", file: "captures-index.js" },
     { id: "ccrStatusScript", file: "compress-ccr-status.js" },
+    { id: "modelsScript", file: "compress-models.js" },
   ]
   var lastData = ""
 
@@ -375,7 +400,7 @@
 
   function dataSignature() {
     try {
-      return JSON.stringify([globalThis.__COMPRESS_CORE_STATS__ || null, globalThis.__COMPRESS_CAPTURES_INDEX__ || null, globalThis.__COMPRESS_CORE_CCR__ || null])
+      return JSON.stringify([globalThis.__COMPRESS_CORE_STATS__ || null, globalThis.__COMPRESS_CAPTURES_INDEX__ || null, globalThis.__COMPRESS_CORE_CCR__ || null, globalThis.__COMPRESS_CORE_MODELS__ || null])
     } catch { return "" }
   }
 

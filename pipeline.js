@@ -1,7 +1,7 @@
 // Dependency-free compression runner shared by the moejs fallback and Bun host.
 import { PIPELINE, engineModule } from "./engines/index.js"
 import { conversationView } from "./adapter.js"
-import { restoreText } from "./engines/headroom.js"
+import { restoreText, splitToolEnvelope } from "./engines/headroom.js"
 import { buildCcrMarker, buildCcrReplacementText } from "./engines/ccr/index.js"
 import { restoreStructured, parseYamlSubset, parseDelimited } from "./engines/leanctx-structured.js"
 
@@ -198,10 +198,15 @@ function texts(body, protocol) {
 }
 function canonicalJson(text) {
   const canonical = value => {
-    try { const parsed = JSON.parse(value); return Array.isArray(parsed) ? JSON.stringify(parsed) : value } catch { return value }
+    try { const parsed = JSON.parse(value); return Array.isArray(parsed) ? JSON.stringify(canonicalValue(parsed)) : value } catch { return value }
   }
   const trimmed = text.trim()
   if (trimmed.startsWith("[")) return canonical(trimmed)
+  const env = splitToolEnvelope(text)
+  if (env && env.payload.trimStart().startsWith("[")) {
+    const trailing = env.payload.endsWith("\n") ? "\n" : ""
+    return env.prefix + canonical(env.payload.trim()) + trailing
+  }
   return text.replace(/```json\n([\s\S]*?)\n```/g, (_, json) => canonical(json.trim()))
 }
 function dedupRoundTrip(beforeBody, body, ctx) {
@@ -247,7 +252,7 @@ function headroomRoundTrip(beforeBody, body, ctx) {
     const count = (after[i].match(/```gcf-generic/g) || []).length
     if (!count) continue
     checked += count
-    if (canonicalJson(before[i]) === restoreText(after[i])) passed += count
+    if (canonicalJson(before[i]) === canonicalJson(restoreText(after[i]))) passed += count
   }
   return { checked, passed }
 }
@@ -291,20 +296,32 @@ export async function runPipelineAsync(body, ctx, options = {}, beforeBody = nul
   }
 }
 
+function canonicalValue(value) {
+  if (Array.isArray(value)) return value.map(canonicalValue)
+  if (value && typeof value === "object") {
+    const out = {}
+    for (const key of Object.keys(value).sort()) out[key] = canonicalValue(value[key])
+    return out
+  }
+  return value
+}
 function leanctxRoundTrip(beforeBody, body, ctx) {
   const before = texts(beforeBody, ctx.protocol), after = texts(body, ctx.protocol)
   let checked = 0, passed = 0
   for (let i = 0; i < after.length; i++) {
-    if (!after[i].startsWith("[lc1]")) continue
+    const afterEnv = splitToolEnvelope(after[i])
+    const afterPayload = afterEnv ? afterEnv.payload.trim() : after[i]
+    if (!afterPayload.startsWith("[lc1]")) continue
     checked++
-    const restored = restoreStructured(after[i])
+    const restored = restoreStructured(afterPayload)
     if (restored === null) continue
-    const original = before[i].trim()
-    if (after[i].includes('"f":"yaml"')) {
-      if (JSON.stringify(restored) === JSON.stringify(parseYamlSubset(original))) passed++
+    const beforeEnv = splitToolEnvelope(before[i])
+    const original = (beforeEnv ? beforeEnv.payload : before[i]).trim()
+    if (afterPayload.includes('"f":"yaml"')) {
+      if (JSON.stringify(canonicalValue(restored)) === JSON.stringify(canonicalValue(parseYamlSubset(original)))) passed++
     } else {
-      const parsed = parseDelimited(original, after[i].includes('"f":"tsv"') ? "\t" : ",")
-      if (parsed && JSON.stringify(restored) === JSON.stringify(parsed.filter((_, index) => index === 0 || !JSON.parse(after[i].slice(after[i].indexOf("\n") + 1)).d?.includes(parsed[0][index - 1])))) passed++
+      const parsed = parseDelimited(original, afterPayload.includes('"f":"tsv"') ? "\t" : ",")
+      if (parsed && JSON.stringify(restored) === JSON.stringify(parsed.filter((_, index) => index === 0 || !JSON.parse(afterPayload.slice(afterPayload.indexOf("\n") + 1)).d?.includes(parsed[0][index - 1])))) passed++
     }
   }
   return { checked, passed }

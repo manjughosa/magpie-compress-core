@@ -68,9 +68,9 @@ export async function run() {
   }
 
   const omniChat = await runLab({ id: "lab-omni-chat", mode: "text", input: "hello", protocol: "chat", strategy: "omniglyph" })
-  assert.equal(omniChat.record.reason, "image_protocol_unsupported")
+  assert.equal(omniChat.record.reason, "no_eligible_image_text")
   const omniAnthropic = await runLab({ id: "lab-omni-anthropic", mode: "text", input: "hello", protocol: "anthropic", strategy: "omniglyph" })
-  assert.equal(omniAnthropic.record.reason, "image_model_unsupported")
+  assert.equal(omniAnthropic.record.reason, "no_eligible_image_text")
 
   const root = join(dirname(fileURLToPath(import.meta.url)), "..")
   const bundleSrc = readFileSync(join(root, "page", "lab-engine.bundle.js"), "utf8")
@@ -81,12 +81,10 @@ export async function run() {
   const Lab = sandbox.CompressLab
 
   const bOmniChat = await Lab.run("hello", "omniglyph", {}, "text", "chat")
-  assert.equal(bOmniChat.reason, "image_protocol_unsupported")
-  assert.equal(bOmniChat.reasonText, "当前协议不支持此图像策略。")
+  assert.equal(bOmniChat.reason, "no_eligible_image_text")
 
   const bOmniAnthropic = await Lab.run("hello", "omniglyph", {}, "text", "anthropic")
-  assert.equal(bOmniAnthropic.reason, "image_model_unsupported")
-  assert.equal(bOmniAnthropic.reasonText, "当前模型不在图像策略支持范围。")
+  assert.equal(bOmniAnthropic.reason, "no_eligible_image_text")
 
   const bCcr = await Lab.run("hello", "ccr", {}, "text", "chat")
   assert.equal(bCcr.reason, "no_retrieve_tool")

@@ -189,5 +189,76 @@ export async function run() {
   check("37 同步默认管线不等待异步后端", runPipeline(pipelineBody, ctxFor("chat"), enabled).strategies.find(s => s.id === "llm").status === "skipped")
   const pipelineRecord = await runPipelineAsync(pipelineBody, ctxFor("chat"), enabled)
   check("38 可选异步管线真正命中 llm", pipelineRecord.strategies.find(s => s.id === "llm").status === "hit" && pipelineRecord.savedBytes > 0)
+
+  // ---- configureLlmBackend 面板保存形态 & 防自递归 ----
+  const { configureLlmBackend } = await import("../llm-backend.js")
+  configureLlmBackend({ strategies: { llm: true }, llm: { model: "workbuddy-2/cn:deepseek-v4.1-flash", baseUrl: "http://127.0.0.1:3425/v1" } })
+  check("39 configureLlmBackend 支持面板保存形态 (options.llm.model)", hasLlmCompressorBackend() === true)
+  configureLlmBackend({ strategies: { llm: { enabled: true, model: "workbuddy-2/cn:deepseek-v4.1-flash" } } })
+  check("40 configureLlmBackend 支持嵌套对象形态", hasLlmCompressorBackend() === true)
+  configureLlmBackend({ strategies: { llm: false }, llm: { model: "workbuddy-2/cn:deepseek-v4.1-flash" } })
+  check("41 strategies.llm=false 时注销后端", hasLlmCompressorBackend() === false)
+  configureLlmBackend({ strategies: { llm: true }, llm: { model: "   " } })
+  check("42 model 为空时注销后端", hasLlmCompressorBackend() === false)
+
+  setLlmCompressorBackend(async (text) => text.slice(0, 40))
+  const internalReq = chatBody([
+    { role: "system", text: "Condense prose [compress-core-llm-internal]" },
+    { role: "user", text: PROSE },
+  ])
+  const internalRes = await applyAsync(internalReq, ctxFor("chat"), {})
+  check("43 带内部递归标记的请求跳过 llm", internalRes.compressed === false && internalReq.messages[1].content === PROSE)
+
+  // ---- 碎片过滤 (<240 chars) & 单请求并发上限 (<=4 chunks) ----
+  let fragCalls = 0
+  setLlmCompressorBackend(async (text) => {
+    fragCalls++
+    return text.slice(0, 20)
+  })
+  const tinyFragmented = Array.from({ length: 70 }, () => `${"prose token gap ".repeat(8)}\`fn_call()\``).join(" ")
+  const fragBody = chatBody([{ role: "user", text: tinyFragmented }])
+  const fragRes = await applyAsync(fragBody, ctxFor("chat"), {})
+  check("44 低于 240 字符的碎片散文不外发", fragRes.compressed === false && fragCalls === 0, `fragCalls=${fragCalls}`)
+
+  let concCalls = 0
+  let inFlight = 0
+  let maxInFlight = 0
+  setLlmCompressorBackend(async (text) => {
+    concCalls++
+    inFlight++
+    if (inFlight > maxInFlight) maxInFlight = inFlight
+    await new Promise((r) => setTimeout(r, 15))
+    inFlight--
+    return text.slice(0, 80)
+  })
+  const capBody = chatBody([{ role: "user", text: PROSE }])
+  const capRes = await applyAsync(capBody, ctxFor("chat"), { maxChars: 500 })
+  check(
+    "45 单请求最多并发外发 4 个散文窗口",
+    capRes.compressed === true && concCalls === 4 && maxInFlight > 1,
+    `calls=${concCalls} maxInFlight=${maxInFlight}`
+  )
+
+  const { publishAvailableModels } = await import("../llm-backend.js")
+  const prevNoPub = process.env.COMPRESS_CORE_NO_PUBLISH
+  process.env.COMPRESS_CORE_NO_PUBLISH = "1"
+  let pubRes = true
+  try {
+    pubRes = await publishAvailableModels({ llm: { baseUrl: "http://127.0.0.1:9/v1" } }, true)
+  } finally {
+    if (prevNoPub === undefined) delete process.env.COMPRESS_CORE_NO_PUBLISH
+    else process.env.COMPRESS_CORE_NO_PUBLISH = prevNoPub
+  }
+  const { readFileSync } = await import("node:fs")
+  const enginesTxt = readFileSync(new URL("../page/engines.js", import.meta.url), "utf8")
+  check(
+    "46 publishAvailableModels fail-open 且面板目录含 headroom/ionizer/omniglyph 提示与 model 字段",
+    pubRes === false &&
+      enginesTxt.includes("不要与 RTK 同时开启") &&
+      enginesTxt.includes("建议关闭 RTK") &&
+      enginesTxt.includes("支持四协议与任意视觉模型") &&
+      enginesTxt.includes('"key": "model"'),
+    `pubRes=${pubRes}`
+  )
   setLlmCompressorBackend(null)
 }

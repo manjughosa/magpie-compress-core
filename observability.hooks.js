@@ -11,7 +11,7 @@ import { record as recordCompression, flush as flushStats, snapshot as statsSnap
 import { saveCapture, refreshCapturesIndex } from "./capture-store.js"
 import { processCaptureCommand, processCcrCommand, processLabCommand, processTelemetryCommand, captureCommandId } from "./options-commands.js"
 import { createPersistentCcrStore, isNonDurableCcrEntry } from "./ccr-store-file.js"
-import { configureLlmBackend } from "./llm-backend.js"
+import { configureLlmBackend, publishAvailableModels } from "./llm-backend.js"
 
 // CCR 跨请求共享 store：引擎换出去的原文在这里活过请求边界，retrieve 工具
 // 进程（mcp/ccr-retrieve-server.mjs）读同一份文件兑现 marker。
@@ -55,6 +55,7 @@ export async function onRequest(body, ctx) {
         published = true
         void refreshCapturesIndex().catch(() => {})
       }
+      void publishAvailableModels(options).catch(() => {})
       await processLabCommand(ctx.options)
       await processCaptureCommand(ctx.options)
       await processTelemetryCommand(ctx.options)
@@ -62,6 +63,9 @@ export async function onRequest(body, ctx) {
     }
     // Unknown / non-local origins must not export request-derived data.
     if (ctx.origin !== "local") return undefined
+    if (conversationView(body, ctx.protocol)?.segments?.some((s) => s.role === "system" && typeof s.text === "string" && s.text.includes("[compress-core-llm-internal]"))) {
+      return body
+    }
     const before = clone(body)
     const working = clone(body)
     const ccr = ccrStoreHandle()

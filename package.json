@@ -39,6 +39,7 @@
     "!page/captures",
     "!page/captures-index.js",
     "!page/compress-stats.js",
+    "!page/compress-models.js",
     "!page/compress-ccr-status.js",
     "page-publish.js",
     "pipeline.js",

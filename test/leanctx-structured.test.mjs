@@ -12,6 +12,11 @@ function csv() {
 function yaml() {
   return "items:\n" + Array.from({ length: 16 }, (_, i) => `  - apiVersion: v1\n    kind: Pod\n    namespace: prod\n    name: pod-${i}`).join("\n")
 }
+function yamlVaryingFirst() {
+  return "items:\n" + Array.from({ length: 16 }, (_, i) =>
+    `  - name: order-worker-${i}\n    namespace: prod-orders\n    cluster: ap-southeast-1\n    runtime: containerd-v2\n    replicas: 3\n    port: ${8080 + i}`
+  ).join("\n")
+}
 function toolBody(text) {
   return { model: "m", messages: [
     { role: "assistant", content: null, tool_calls: [{ id: "r1", type: "function", function: { name: "read", arguments: "{\"path\":\"values.yaml\"}" } }] },
@@ -54,6 +59,54 @@ export async function run() {
   const before = toolBody(csv()), after = structuredClone(before)
   const record = runPipeline(after, ctxFor("chat"), options, structuredClone(before))
   check("pipeline round-trip guard passes", record.roundTripsChecked === 1 && record.roundTripsPassed === 1 && record.failOpen === 0)
+  const beforeYaml = toolBody(yamlVaryingFirst()), afterYaml = structuredClone(beforeYaml)
+  const yamlRecord = runPipeline(afterYaml, ctxFor("chat"), options, structuredClone(beforeYaml))
+  check("pipeline YAML round-trip guard passes when varying key precedes constants", yamlRecord.roundTripsChecked === 1 && yamlRecord.roundTripsPassed === 1 && yamlRecord.failOpen === 0 && yamlRecord.savedBytes > 0)
+
+  // Codex (responses) & Agy (gemini) CLI envelope penetration
+  const codexCsvBefore = {
+    input: [
+      { type: "function_call", call_id: "c1", name: "exec_command", arguments: "{}" },
+      { type: "function_call_output", call_id: "c1", output: `Chunk ID: abc111\nOutput:\n${csv()}\n` },
+    ],
+  }
+  const codexCsvAfter = structuredClone(codexCsvBefore)
+  const codexCsvRec = runPipeline(codexCsvAfter, ctxFor("responses"), options, codexCsvBefore)
+  check("responses Chunk ID envelope CSV hits and passes round-trip", codexCsvRec.failOpen === 0 && codexCsvRec.roundTripsPassed === 1 && codexCsvAfter.input[1].output.startsWith("Chunk ID: abc111"))
+
+  const agyYamlBefore = {
+    contents: [
+      { role: "user", parts: [{ functionResponse: { name: "run_command", response: { output: `Command exited with code 0.\n\nCommand output:\n${yamlVaryingFirst()}\n` } } }] },
+    ],
+  }
+  const agyYamlAfter = structuredClone(agyYamlBefore)
+  const agyYamlRec = runPipeline(agyYamlAfter, ctxFor("gemini"), options, agyYamlBefore)
+  check("gemini Command exited envelope YAML hits and passes round-trip", agyYamlRec.failOpen === 0 && agyYamlRec.roundTripsPassed === 1 && agyYamlAfter.contents[0].parts[0].functionResponse.response.output.startsWith("Command exited with code 0."))
+
+  const agyNumberedYaml = "Command exited with code 0.\n\nCommand output:\n" +
+    yaml().split("\n").map((line, i) => `${i + 1}: ${line}`).join("\n") + "\n"
+  const agyNumYamlBefore = {
+    contents: [{ role: "user", parts: [{ functionResponse: { name: "run_command", response: { output: agyNumberedYaml } } }] }],
+  }
+  const agyNumYamlAfter = structuredClone(agyNumYamlBefore)
+  const agyNumYamlRec = runPipeline(agyNumYamlAfter, ctxFor("gemini"), options, agyNumYamlBefore)
+  check("gemini numbered YAML hits and passes round-trip",
+    agyNumYamlRec.failOpen === 0 &&
+    agyNumYamlRec.roundTripsPassed === 1 &&
+    agyNumYamlAfter.contents[0].parts[0].functionResponse.response.output.includes("[lc1]"))
+
+  const agyNumberedCsv = "Showing lines 1-16 of 16\n" +
+    csv().trimEnd().split("\n").map((line, i) => `${i + 1}: ${line}`).join("\n") + "\n"
+  const agyNumCsvBefore = {
+    contents: [{ role: "user", parts: [{ functionResponse: { name: "read_file", response: { output: agyNumberedCsv } } }] }],
+  }
+  const agyNumCsvAfter = structuredClone(agyNumCsvBefore)
+  const agyNumCsvRec = runPipeline(agyNumCsvAfter, ctxFor("gemini"), options, agyNumCsvBefore)
+  check("gemini Showing lines numbered CSV hits and passes round-trip",
+    agyNumCsvRec.failOpen === 0 &&
+    agyNumCsvRec.roundTripsPassed === 1 &&
+    agyNumCsvAfter.contents[0].parts[0].functionResponse.response.output.includes("[lc1]"))
+
   check("non-tool text is outside scope", apply({ messages: [{ role: "user", content: csv() }] }, ctxFor("chat"), {}) === false)
   for (const bad of [null, undefined, "", "{bad", "a,b\n1\n"]) {
     let threw = false

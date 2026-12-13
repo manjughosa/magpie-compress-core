@@ -13,6 +13,39 @@
 // Supported ctx.protocol values: "chat" | "responses" | "anthropic" | "gemini".
 // Unknown protocols yield an empty view so engines no-op.
 
+function stripSequentialLineNumbers(payload) {
+  if (typeof payload !== "string") return payload
+  const hasTrailingNewline = payload.endsWith("\n")
+  const normalized = payload.replace(/\r\n/g, "\n")
+  const rawLines = normalized.split("\n")
+  if (hasTrailingNewline && rawLines[rawLines.length - 1] === "") rawLines.pop()
+  if (rawLines.length < 2) return payload
+  const stripped = []
+  let prev = null
+  for (const line of rawLines) {
+    const m = line.match(/^(\d+):(?: (.*)|())$/)
+    if (!m) return payload
+    const num = Number(m[1])
+    if (prev !== null && num !== prev + 1) return payload
+    prev = num
+    stripped.push(m[2] ?? "")
+  }
+  return stripped.join("\n") + (hasTrailingNewline ? "\n" : "")
+}
+
+export function splitToolEnvelope(text) {
+  if (typeof text !== "string") return null
+  const codex = text.match(
+    /^(Chunk ID: [^\n]+\r?\n(?:[^\n]*\r?\n)*?Output:\r?\n(?:Warning: truncated output[^\n]*\r?\n)?(?:Total output lines: \d+\r?\n(?:\r?\n)?)?)([\s\S]+)$/
+  )
+  if (codex) return { prefix: codex[1], payload: codex[2] }
+  const agy = text.match(/^(Command exited with code \d+\.\r?\n\r?\nCommand output:\r?\n)([\s\S]+)$/)
+  if (agy) return { prefix: agy[1], payload: stripSequentialLineNumbers(agy[2]) }
+  const agyRead = text.match(/^(Showing lines \d+-\d+ of \d+\r?\n)([\s\S]+)$/)
+  if (agyRead) return { prefix: agyRead[1], payload: stripSequentialLineNumbers(agyRead[2]) }
+  return null
+}
+
 export function conversationView(body, protocol) {
   if (!body || typeof body !== "object") return null
   const segments = []
@@ -58,11 +91,18 @@ function chatSegments(body, segments) {
     const role = normRole(m.role)
     const isTool = role === "tool"
     if (typeof m.content === "string") {
-      push(segments, m, "content", role, isTool, i)
+      push(segments, m, "content", role, isTool, i, role === "user" && !isTool ? blocks => {
+        if (Array.isArray(blocks)) m.content = blocks
+      } : undefined)
     } else if (Array.isArray(m.content)) {
       for (const part of m.content) {
         if (part && typeof part === "object" && part.type === "text" && typeof part.text === "string") {
-          push(segments, part, "text", role, isTool, i)
+          push(segments, part, "text", role, isTool, i, role === "user" && !isTool ? blocks => {
+            const at = m.content.indexOf(part)
+            if (at < 0 || !Array.isArray(blocks)) return
+            const replacements = blocks.map(block => ({ ...block }))
+            m.content.splice(at, 1, ...replacements)
+          } : undefined)
         }
       }
     }
@@ -91,7 +131,9 @@ function responsesSegments(body, segments) {
     if (it.type !== undefined && it.type !== "message") continue
     const role = normRole(it.role)
     if (typeof it.content === "string") {
-      push(segments, it, "content", role, false, i)
+      push(segments, it, "content", role, false, i, role === "user" ? blocks => {
+        if (Array.isArray(blocks)) it.content = blocks
+      } : undefined)
     } else if (Array.isArray(it.content)) {
       for (const part of it.content) {
         if (
@@ -100,7 +142,12 @@ function responsesSegments(body, segments) {
           (part.type === "input_text" || part.type === "output_text" || part.type === "text") &&
           typeof part.text === "string"
         ) {
-          push(segments, part, "text", role, false, i)
+          push(segments, part, "text", role, false, i, role === "user" ? blocks => {
+            const at = it.content.indexOf(part)
+            if (at < 0 || !Array.isArray(blocks)) return
+            const replacements = blocks.map(block => ({ ...block }))
+            it.content.splice(at, 1, ...replacements)
+          } : undefined)
         }
       }
     }
@@ -188,7 +235,12 @@ function geminiSegments(body, segments) {
     const role = normRole(c.role)
     for (const part of c.parts) {
       if (part && typeof part === "object" && typeof part.text === "string") {
-        push(segments, part, "text", role, false, i)
+        push(segments, part, "text", role, false, i, role === "user" ? blocks => {
+          const at = c.parts.indexOf(part)
+          if (at < 0 || !Array.isArray(blocks)) return
+          const replacements = blocks.map(block => ({ ...block }))
+          c.parts.splice(at, 1, ...replacements)
+        } : undefined)
       } else if (part && typeof part === "object" && part.functionResponse && typeof part.functionResponse === "object") {
         pushGeminiResponseSegments(part.functionResponse.response, segments, i)
       }

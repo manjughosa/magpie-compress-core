@@ -262,19 +262,19 @@
     "session-dedup": "无损：只省略同一会话里此前已经发过的文本，不总结也不删除；延迟几乎为零。",
     ccr: "无损：把大的重复或连续块换成内容寻址引用，而不是删掉；原文仍可取回。",
     lite: "最保守（约省 15%，延迟 <1ms）：只做空白、去重和格式清理，不改变语义；可以一直开着。",
-    rtk: "剥掉命令/工具输出里的 ANSI 噪声、进度条和重复行，保留失败、警告和摘要（上游省 60–90%）。",
+    rtk: "剥掉命令/工具输出里的 ANSI 噪声、进度条和重复行，保留失败、警告和摘要；支持四协议与 CLI 外壳（上游省 60–90%）。",
     "codex-responses": "对 OpenAI Responses API 的 shell/patch/search/build 工具输出做保守压缩。",
-    headroom: "把表格化 JSON 按列压成 [N rows] 形式，结构仍然可读。",
-    "leanctx-structured": "把工具输出中的 CSV/TSV 和 YAML 清单整理成结构化数据；常量只留一次，可选择丢弃高熵列。",
+    headroom: "把表格化 JSON 按列压成 [N rows] 形式，优先于有损截断并穿透 CLI 外壳，结构仍然可读。",
+    "leanctx-structured": "把工具输出中的 CSV/TSV 和 YAML 清单整理成结构化数据；支持四协议与 CLI 外壳，常量只留一次，可选择丢弃高熵列。",
     relevance: "按最后一条用户消息给句子打分，丢掉低分句。",
     caveman: "按语言规则包做基于规则的散文压缩（全强度约省 30%）。",
     "read-lifecycle": "折叠被后续 Read/Write 覆盖的 Read 结果，每个路径只保留最新视图。",
     aggressive: "摘要较早的轮次并逐步老化（约省 50%），最近的细节保持不变。",
     llmlingua: "在 worker 线程上做 LLMLingua-2 ONNX 语义剪枝；模型是可选依赖。",
     ultra: "启发式 token 级剪枝（约 75%），最激进的纯本地选项。",
-    ionizer: "采样式压缩，丢掉低信息片段，保留骨架和关键事实；故意有损。",
-    llm: "通过可插拔的 chat-completion 后端压缩散文；默认后端是 no-op，开箱即用不会改请求。",
-    omniglyph: "实验性：把历史 ASCII 用户文本转为 1-bit PNG。仅支持原生 Anthropic 的 Claude Fable 5；需确认图片原样直传、文本未缓存。OCR 有损，未知路线或没有收益时保留原文。默认关闭。",
+    ionizer: "采样式压缩，丢掉低信息片段，保留骨架和关键事实；支持四协议与 CLI 外壳，故意有损。",
+    llm: "通过可插拔的 chat-completion 后端压缩散文；填写后端模型后生效，未配置时原样放行。",
+    omniglyph: "实验性：把历史 ASCII 用户文本转为 1-bit PNG。支持四协议与任意视觉模型，开启即用，无收益时自动保留原文。默认关闭。",
   }
 
   // English card copy and parameter labels. The catalog keeps the Chinese
@@ -295,18 +295,20 @@
     ultra: "Heuristic token-level pruning; the most aggressive local option.",
     ionizer: "Sampling-based compression; deliberately lossy.",
     llm: "Compress prose through a pluggable chat-completion backend; no-op without a backend.",
-    omniglyph: "Render historical ASCII user text as a 1-bit PNG; native Anthropic Claude Fable 5 only, default off.",
+    omniglyph: "Render historical ASCII user text as a 1-bit PNG across supported protocols when enabled.",
   }
 
   var NOTE_EN = {
     ccr: "CCR replaces text blocks that meet its size thresholds in historical user/assistant messages with references that retrieve the originals. System instructions and tool output are excluded, and the current turn is protected by default. Do not simultaneously use other tools or plugins that compress, summarize, or replace the same historical messages with pointers. Choose one solution for that content. Repeated rewriting may invalidate references or retrieval paths and prevent full recovery of the original text.",
     rtk: "Do not enable this together with Magpie's official RTK compression: both process tool output, the same block gets rewritten twice, savings do not double, and failures become hard to attribute. Turn the official one off if you enable this.",
+    headroom: "Note: Headroom and RTK both process tool output and can compete (on long outputs, RTK may truncate first before Headroom runs). If you want Headroom to losslessly compact tabular JSON, avoid enabling RTK at the same time and pick one as needed.",
+    ionizer: "Note: When RTK (priority 10) is also enabled, oversized tool outputs may be truncated by RTK before Ionizer (priority 13) sees a valid JSON array. Disable RTK if you want Ionizer to sample large arrays.",
+    omniglyph: "Supports all 4 protocols and any vision model without restricting to Anthropic / Claude Fable 5; hard single-page limit is 90 lines / 28,080 ASCII chars. When stacked with CCR or LLM Compressor, earlier strategies may rewrite historical prose first.",
   }
 
   var REQUIRES_EN = {
     "需要 @atjsh/llmlingua-2 + ONNX 模型文件，插件宿主里跑不了 worker": "Requires @atjsh/llmlingua-2 + ONNX model files; the plugin host cannot run worker threads",
-    "可选：由可信 Bun 宿主配置现有网关的 chat-completion 后端；未配置时 no-op": "Optional: the trusted Bun host can configure a chat-completion backend from the existing gateway; no-op when unconfigured",
-    "仅原生 Anthropic + Claude Fable 5；需确认图片原样直传和文本未缓存；仅 ASCII 历史用户文本，OCR 有损": "Native Anthropic + Claude Fable 5 only; confirmed byte-preserving image transport and uncached text required; ASCII user history only, OCR is lossy",
+    "可选：在配置中填写网关的 provider/model；未填写时 no-op": "Optional: configure a gateway provider/model; no-op when left blank",
   }
 
   var OPTION_EN = {
@@ -413,15 +415,13 @@
       sampleRate: ["Sample rate", "Fraction of fragments to retain."],
     },
     llm: {
-      model: ["Backend model", "Used only in the trusted Bun host; choose a provider/model from the existing gateway. No model configured = no-op."],
+      model: ["Backend model", "Gateway provider/model (e.g. workbuddy-2/cn:deepseek-v4.1-flash); leave blank for no-op."],
       baseUrl: ["Backend URL", "OpenAI-compatible /v1 URL, defaulting to local Magpie; never paste a key here."],
       timeoutMs: ["Backend timeout (ms)", "After a timeout that segment stays as-is and does not block the request."],
       maxChars: ["Per-segment cap", "Maximum text length handed to the backend."],
     },
     omniglyph: {
       dpi: ["Render DPI", "72–300; 225 or more doubles glyph pixels. Current single-page capacity then falls below the 8000-character threshold, so the original stays textual."],
-      imagePassthrough: ["Confirm original image transport", "Off by default. Enable only after confirming this route passes the original image without resizing or OCR rewriting. This is an operator declaration, not automatic detection; explicit host rejection still wins."],
-      cachePolicy: ["Text cache status", "Unknown means pass-through. Estimate savings only for input confirmed uncached; cached text can cost less than an image."],
     },
   }
 
@@ -540,11 +540,116 @@
     return "lossy"
   }
 
+  function engineLabel(id) {
+    var list = engines()
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].id === id) return list[i].label || id
+    }
+    return id
+  }
+
+  function conflicts(strategies, lang) {
+    var s = strategies || {}
+    var isEn = text(lang) === TEXT.en
+    var items = []
+    var byStrategy = {}
+    function addMeta(id, entry) {
+      if (!byStrategy[id]) byStrategy[id] = []
+      byStrategy[id].push(entry)
+    }
+
+    if (s.rtk === true && s.ionizer === true) {
+      var msgRtkIon = isEn
+        ? "RTK (10) truncates oversized tool outputs before Ionizer (13) runs, so Ionizer often cannot parse a full JSON array."
+        : "RTK (10) 会先截断超长工具输出，排在后面的 Ionizer (13) 往往拿不到完整 JSON 数组而跳过。"
+      items.push({
+        id: "rtk-ionizer",
+        message: msgRtkIon,
+        actions: [
+          { label: isEn ? "Disable RTK" : "关掉 RTK", disable: ["rtk"] },
+          { label: isEn ? "Disable Ionizer" : "关掉 Ionizer", disable: ["ionizer"] },
+        ],
+      })
+      addMeta("ionizer", {
+        badge: isEn ? "Clipped by RTK" : "易被 RTK 截断",
+        pipelineHint: isEn ? "RTK runs earlier and may truncate long outputs" : "上游 RTK 已开，长输出可能先被截断",
+        message: msgRtkIon,
+      })
+      addMeta("rtk", {
+        badge: isEn ? "Conflicts with Ionizer" : "与 Ionizer 冲突",
+        pipelineHint: "",
+        message: msgRtkIon,
+      })
+    }
+
+    if (s.headroom === true && s.rtk === true) {
+      var msgHeadRtk = isEn
+        ? "Headroom (8) and RTK (10) both rewrite tool outputs and can compete; pick Headroom for lossless tabular JSON or RTK for noisy shell logs."
+        : "Headroom (8) 与 RTK (10) 都处理工具输出，同时开启容易互相抢占或打架；按需二选一更稳（无损表格 JSON 留 Headroom，洗终端日志留 RTK）。"
+      items.push({
+        id: "headroom-rtk",
+        message: msgHeadRtk,
+        actions: [
+          { label: isEn ? "Disable RTK" : "关掉 RTK", disable: ["rtk"] },
+          { label: isEn ? "Disable Headroom" : "关掉 Headroom", disable: ["headroom"] },
+        ],
+      })
+      addMeta("headroom", {
+        badge: isEn ? "Conflicts with RTK" : "与 RTK 冲突",
+        pipelineHint: isEn ? "Competes with RTK on tool output" : "与 RTK 同时处理工具输出，易互相抢占",
+        message: msgHeadRtk,
+      })
+      addMeta("rtk", {
+        badge: isEn ? "Conflicts with Headroom" : "与 Headroom 冲突",
+        pipelineHint: "",
+        message: msgHeadRtk,
+      })
+    }
+
+    if (s.omniglyph === true) {
+      var pre = ["ccr", "llm", "aggressive", "ultra"].filter(function (id) { return s[id] === true })
+      if (pre.length > 0) {
+        var preNames = pre.map(engineLabel).join(" / ")
+        var msgOmni = isEn
+          ? "OmniGlyph (90) runs last; historical prose is usually rewritten earlier by " + preNames + "."
+          : "OmniGlyph (90) 排在最后，历史长文本通常已被 " + preNames + " 先行处理，混开时很少轮到 OmniGlyph。"
+        items.push({
+          id: "omniglyph-preempted",
+          message: msgOmni,
+          actions: [
+            { label: isEn ? "Disable earlier ones" : "关掉前置策略", disable: pre },
+            { label: isEn ? "Disable OmniGlyph" : "关掉 OmniGlyph", disable: ["omniglyph"] },
+          ],
+        })
+        addMeta("omniglyph", {
+          badge: isEn ? "Preempted earlier" : "易被前置抢先",
+          pipelineHint: isEn ? "Earlier " + preNames + " may rewrite history first" : "上游 " + preNames + " 已开，可能先处理历史文本",
+          message: msgOmni,
+        })
+      }
+    }
+
+    var lossyProse = ["relevance", "caveman", "aggressive", "ultra", "llm"].filter(function (id) { return s[id] === true })
+    if (lossyProse.length >= 3) {
+      var lossyNames = lossyProse.map(engineLabel).join(" / ")
+      items.push({
+        id: "multi-lossy-prose",
+        message: isEn
+          ? lossyProse.length + " lossy prose strategies are enabled together (" + lossyNames + "), which reduces marginal savings and can hurt context coherence."
+          : "当前同时开启了 " + lossyProse.length + " 个有损散文策略（" + lossyNames + "），多层改写叠加会降低边际收益并影响上下文连贯性。",
+        actions: [],
+      })
+    }
+
+    return { items: items, byStrategy: byStrategy }
+  }
+
   function cards(strategies, stats, lang) {
     var t = text(lang)
     var s = stats || {}
     var per = s.strategies || {}
     var totalSaved = Number(s.savedBytes) || 0
+    var conflictReport = conflicts(strategies, lang)
     return engines()
       .slice()
       .sort(function (a, b) { return a.stackPriority - b.stackPriority })
@@ -560,13 +665,18 @@
           var options = (f.options || []).map(function (o) {
             return isEn && OPTION_EN[o.label] ? { value: o.value, label: OPTION_EN[o.label] } : o
           })
+          var modelSuggestions = e.id === "llm" && f.key === "model" && Array.isArray(globalThis.__COMPRESS_CORE_MODELS__)
+            ? globalThis.__COMPRESS_CORE_MODELS__.slice()
+            : null
           return {
             key: f.key,
             type: f.type,
             label: en ? en[0] : f.label,
             description: en ? en[1] : (f.description || ""),
             defaultValue: f.defaultValue,
+            placeholder: f.placeholder || null,
             options: options.length ? options : null,
+            suggestions: modelSuggestions,
             min: f.min,
             max: f.max,
           }
@@ -596,6 +706,7 @@
           tierN: typeof e.tierN === "number" ? e.tierN : null,
           note: isEn ? (NOTE_EN[e.id] || e.note || "") : (e.note || ""),
           group: groupFor(e),
+          conflicts: conflictReport.byStrategy[e.id] || [],
           fields: fields,
         }
       })
@@ -676,6 +787,7 @@
     presetOf: presetOf,
     tiles: tiles,
     cards: cards,
+    conflicts: conflicts,
     meter: meter,
     recent: recent,
     anyOn: anyOn,

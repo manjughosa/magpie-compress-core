@@ -17,8 +17,9 @@ import { deduplicateRepeatedLines } from "./deduplicator.js"
 import { groupSimilarLines } from "./grouper.js"
 import { smartTruncate } from "./smartTruncate.js"
 import { severityPattern } from "./severity.js"
+import { splitToolEnvelope } from "../../adapter.js"
 
-const SHELL_TOOL_NAME_RE = /\b(bash|shell|terminal|run_command|execute_command|exec|command)\b/
+const SHELL_TOOL_NAME_RE = /\b(bash|shell|terminal|run_command|execute_command|exec_command|exec|command)\b/
 
 function hasCacheControlMarker(part) {
   return (
@@ -281,6 +282,9 @@ function effectiveMaxLines(base, intensity) {
 // ─── processRtkText：核心文本压缩 ────────────────────────────────────────
 
 function processRtkText(text, options = {}) {
+  if (typeof text === "string" && (text.includes("```gcf-generic") || text.includes("[lc1]"))) {
+    return { text, compressed: false, originalTokens: estTokens(text), compressedTokens: estTokens(text), savedTokens: 0, techniquesUsed: [], rulesApplied: [] }
+  }
   const config = mergeRtkConfig(options.config)
   const originalTokens = estTokens(text)
   const techniquesUsed = []
@@ -502,19 +506,110 @@ function processRtkCodeBlocksOnly(content, config) {
 
 // ─── 引擎契约 ────────────────────────────────────────────────────────────
 
+function processPossiblyEnveloped(text, config, meta = {}) {
+  const env = splitToolEnvelope(text)
+  if (!env) return processRtkText(text, { config, command: meta.command, skipFilters: meta.skipFilters })
+  const res = processRtkText(env.payload, { config, command: meta.command, skipFilters: meta.skipFilters })
+  if (!res.compressed) return { ...res, text }
+  const wrapped = env.prefix + res.text
+  if (wrapped.length >= text.length) return { text, compressed: false, originalTokens: estTokens(text), compressedTokens: estTokens(text), savedTokens: 0, techniquesUsed: [], rulesApplied: [] }
+  return { ...res, text: wrapped }
+}
+
+function applyGeminiRtk(body, config, allTechniques, allRules) {
+  const contents = body.contents
+  if (!Array.isArray(contents) || contents.length === 0) return false
+  let changed = false
+  const walkResponse = (obj) => {
+    if (!obj || typeof obj !== "object") return
+    for (const [key, val] of Object.entries(obj)) {
+      if (typeof val === "string") {
+        const res = processPossiblyEnveloped(val, config)
+        allTechniques.push(...res.techniquesUsed)
+        allRules.push(...res.rulesApplied)
+        if (res.compressed) { obj[key] = res.text; changed = true }
+      } else if (val && typeof val === "object") {
+        walkResponse(val)
+      }
+    }
+  }
+  for (const c of contents) {
+    if (!c || typeof c !== "object" || !Array.isArray(c.parts)) continue
+    for (const part of c.parts) {
+      if (part && typeof part === "object" && part.functionResponse && typeof part.functionResponse === "object") {
+        const name = typeof part.functionResponse.name === "string" ? part.functionResponse.name : ""
+        if (name && !SHELL_TOOL_NAME_RE.test(name.toLowerCase())) continue
+        walkResponse(part.functionResponse.response)
+      }
+    }
+  }
+  return changed
+}
+
+function applyResponsesRtk(body, config, allTechniques, allRules) {
+  const items = body.input
+  if (!Array.isArray(items) || items.length === 0) return false
+  const calls = new Map()
+  for (const it of items) {
+    if (!it || typeof it !== "object" || it.type !== "function_call") continue
+    const id = typeof it.call_id === "string" ? it.call_id : null
+    if (!id) continue
+    const toolName = typeof it.name === "string" ? it.name : ""
+    let command = null
+    if (typeof it.arguments === "string") {
+      try {
+        const args = JSON.parse(it.arguments)
+        command = typeof args.command === "string" ? args.command : typeof args.cmd === "string" ? args.cmd : null
+      } catch { /* non-JSON */ }
+    }
+    calls.set(id, { toolName, command })
+  }
+  let changed = false
+  for (const it of items) {
+    if (!it || typeof it !== "object") continue
+    if (it.type !== "function_call_output" && it.type !== "local_shell_call_output") continue
+    if (typeof it.output !== "string") continue
+    let meta = { command: null, skipFilters: false }
+    if (it.type === "function_call_output" && typeof it.call_id === "string") {
+      meta = resolveToolMeta(it.call_id, calls)
+    }
+    const res = processPossiblyEnveloped(it.output, config, meta)
+    allTechniques.push(...res.techniquesUsed)
+    allRules.push(...res.rulesApplied)
+    if (res.compressed) { it.output = res.text; changed = true }
+  }
+  return changed
+}
+
 export const id = "rtk"
 
 export function apply(body, ctx, cfg) {
   if (!body || typeof body !== "object") return false
-  if (ctx && ctx.protocol && !["chat", "anthropic"].includes(ctx.protocol)) return false
-  const messages = body.messages
-  if (!Array.isArray(messages) || messages.length === 0) return false
+  const protocol = ctx && ctx.protocol
+  if (protocol && !["chat", "anthropic", "responses", "gemini"].includes(protocol)) return false
 
   const config = mergeRtkConfig(cfg)
   if (!config.enabled) return false
 
   const allTechniques = []
   const allRules = []
+
+  if (protocol === "responses") {
+    const changed = applyResponsesRtk(body, config, allTechniques, allRules)
+    if (!changed) return false
+    if (ctx && ctx.state) ctx.state.rtk = { techniquesUsed: [...new Set(allTechniques)], rulesApplied: [...new Set(allRules)] }
+    return true
+  }
+
+  if (protocol === "gemini") {
+    const changed = applyGeminiRtk(body, config, allTechniques, allRules)
+    if (!changed) return false
+    if (ctx && ctx.state) ctx.state.rtk = { techniquesUsed: [...new Set(allTechniques)], rulesApplied: [...new Set(allRules)] }
+    return true
+  }
+
+  const messages = body.messages
+  if (!Array.isArray(messages) || messages.length === 0) return false
 
   // Build tool_call_id → tool metadata lookup
   const toolCallLookup = new Map()

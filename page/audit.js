@@ -201,8 +201,7 @@
     if (protoEl) protoEl.addEventListener("change", syncPlaceholder)
     if (strategyEl && protoEl) {
       strategyEl.addEventListener("change", function () {
-        if (strategyEl.value === "omniglyph") protoEl.value = "anthropic"
-        else if (strategyEl.value === "codex-responses") protoEl.value = "responses"
+        if (strategyEl.value === "codex-responses") protoEl.value = "responses"
         syncPlaceholder()
       })
     }
