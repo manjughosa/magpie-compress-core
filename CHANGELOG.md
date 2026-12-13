@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.18 — 2026-12-14
+
+- **Cross-protocol & CLI envelope flattening**: expand `rtk`, `leanctx-structured`, `headroom`, and `ionizer` across Chat, Anthropic, Responses, and Gemini, and enhance `adapter.js` (`splitToolEnvelope`) to unwrap Codex `Chunk ID:` + optional `Warning: truncated output` / `Total output lines` headers as well as Agy `Command exited ... Command output:` and `Showing lines ...` sequential line-number prefixes. Raise `headroom.stackPriority` to `8` ahead of `rtk` and normalize key ordering in `pipeline.js` (`canonicalValue`) for lossless round-trip checks.
+- **Agy CCR gate & OmniGlyph unlock**: normalize `routedMcpRetrieve` schema detection in `harness.js` (`parametersJsonSchema` + case-insensitive types) so Agy 1.5.25 resolves CCR as `deferred`, and lift Anthropic-only / `claude-fable-5`-only gates on `omniglyph` across all 4 protocols and vision models (`LLMLingua-2` stays in the registry untouched).
+- **LLM Compressor robustness & live model picker**: filter `<240`-char prose fragments, cap concurrency to 4 chunks per request in `engines/llm.js`, bypass `[compress-core-llm-internal]` requests in `observability.hooks.js` and `compress-core.middleware.js`, publish local `/v1/models` to `page/compress-models.js`, and render a synced dropdown + text input picker in Custom Strategies.
+- **Three-layer conflict warnings & cache busting**: add unified conflict rules (`rtk`/`ionizer`, `headroom`/`rtk`, `omniglyph` preemption, `>=3` lossy prose stacking) in `page/view.js`, rendering an actionable top conflict banner with quick-disable buttons, inline row tags, and pipeline order hints, plus `?v=0.5.18` asset cache-busting across HTML entrypoints.
+
 ## 0.5.17 — 2026-12-13
 
 - **Size-skip hook reply**: when `runPipeline()` marks a request as `tooLarge`, `observability.hooks.js` now preserves size-skip telemetry, stats, optional capture handling, and `onResponse` correlation, then returns `undefined` before `Object.assign()` and `ctx.report()`. This prevents echoing oversized bodies back over Magpie's 32 MiB plugin-host reply limit. Thanks to arrry-07 for the report, host measurements, and isolated repro (#8).
