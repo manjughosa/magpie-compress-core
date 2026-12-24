@@ -116,6 +116,15 @@ function codexStandaloneIncrementalBody(role = "developer") {
   return body
 }
 
+function codexEagerIncrementalBody(role = "developer") {
+  const body = contentBody("responses")
+  body.input.unshift({
+    type: "additional_tools", role,
+    tools: [{ type: "namespace", name: "mcp__ccr_retrieve", tools: [{ type: "function", name: RETRIEVE }] }],
+  })
+  return body
+}
+
 // Synthetic lazy-MCP contract: installed Antigravity exposes call_mcp_tool and
 // caches this schema under mcp/ccr-retrieve/; live captures currently omit it.
 const ANTIGRAVITY_SYSTEM = `<mcp_servers>
@@ -203,6 +212,27 @@ function fixture(name, body, agent, expected, protocol, expectedTool) {
 }
 
 const FIXTURES = [
+  fixture("codex Responses Lite advertises CCR in additional_tools",
+    codexEagerIncrementalBody(), "codex", "direct", "responses", CODEX_STANDALONE_RETRIEVE),
+  fixture("codex ignores a user-role additional_tools item",
+    codexEagerIncrementalBody("user"), "codex", "none", "responses"),
+  fixture("codex ignores another client's additional_tools item",
+    codexEagerIncrementalBody(), "Bun", "none", "responses"),
+  fixture("codex cannot call a declared tool when tool_choice is none",
+    { ...codexEagerIncrementalBody(), tools: CODEX_LOADED_CCR.tools, tool_choice: "none" },
+    "codex", "none", "responses"),
+  fixture("anthropic cannot call a deferred tool when tool_choice is none",
+    { ...contentBody("anthropic"), system: DEFERRED_SYSTEM, tool_choice: { type: "none" } },
+    "claude", "none", "anthropic"),
+  fixture("codex cannot call CCR when a different function is forced",
+    { ...contentBody("responses"), tools: CODEX_LOADED_CCR.tools, tool_choice: { type: "function", name: "unrelated" } },
+    "codex", "none", "responses"),
+  fixture("codex cannot call CCR through a restricted MCP server",
+    { ...contentBody("responses"), tools: [{ type: "mcp", server_label: "ccr-retrieve", allowed_tools: ["unrelated"] }] },
+    "codex", "none", "responses"),
+  fixture("gemini NONE blocks function calls even when the CCR schema is present",
+    { ...agyGeminiContract(), toolConfig: { functionCallingConfig: { mode: "NONE" } } },
+    "agy", "none", "gemini"),
   fixture(
     "claude-direct (tools[].name)",
     {
@@ -800,7 +830,9 @@ export async function run() {
     check(`H-03 ${f.name} marker 可兑现`, JSON.stringify(body).includes("[CCR protocol]"))
     if (f.expectedTool) {
       const instruction = f.protocol === "responses" ? body.instructions : body.system
-      const hint = "use ToolSearch to load the `" + f.expectedTool + "` tool"
+      const hint = f.expected === "direct"
+        ? "call `" + f.expectedTool + "`"
+        : "use ToolSearch to load the `" + f.expectedTool + "` tool"
       check(`H-03 ${f.name} 取回说明使用正确工具名`, instruction?.includes(hint))
     }
     if ((f.agent === "antigravity" || f.agent === "agy") && f.expected === "deferred" && f.name.includes("live")) {
@@ -874,7 +906,7 @@ export async function run() {
 
   // ── H-06 管线端到端：claude-deferred 必须真的压 ──────────────────────────
   {
-    const body = clone(FIXTURES[1].body)
+    const body = clone(FIXTURES.find(f => f.agent === "claude" && f.protocol === "anthropic" && f.expected === "deferred").body)
     const before = clone(body)
     const rec = runPipeline(
       body,

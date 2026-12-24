@@ -831,7 +831,8 @@
     }
     if (typeof tool.name === "string") out.push(tool.name);
     if (tool.function && typeof tool.function.name === "string") out.push(tool.function.name);
-    if (tool.type === "mcp" && ["ccr-retrieve", "ccr_retrieve"].includes(tool.server_label)) {
+    const allowList = tool.allowed_tools?.tool_names ?? tool.allowed_tools;
+    if (tool.type === "mcp" && ["ccr-retrieve", "ccr_retrieve"].includes(tool.server_label) && (allowList == null || Array.isArray(allowList) && allowList.includes(CCR_RETRIEVE_TOOL_NAME))) {
       out.push(`mcp__${tool.server_label}__${CCR_RETRIEVE_TOOL_NAME}`);
     }
     return out;
@@ -843,6 +844,27 @@
     return Array.isArray(input) && input.some(
       (item) => item?.type === "tool_search_output" && Array.isArray(item.tools) && item.tools.some((tool) => toolNames(tool).some(matchesRetrieveToolName))
     );
+  }
+  function codexEagerRetrieve(body) {
+    const item = Array.isArray(body?.input) ? body.input[0] : null;
+    if (item?.type !== "additional_tools" || item.role !== "developer" || !Array.isArray(item.tools)) return null;
+    for (const namespace of item.tools) {
+      if (namespace?.type !== "namespace" || !Array.isArray(namespace.tools)) continue;
+      const name = namespace.tools.find((tool) => tool?.type === "function" && matchesRetrieveToolName(tool.name))?.name;
+      if (!name) continue;
+      if (namespace.name === "functions") return name;
+      if (typeof namespace.name === "string" && /^mcp__[\w.-]+$/.test(namespace.name)) return `${namespace.name}__${name}`;
+    }
+    return null;
+  }
+  function permitsRetrieve(body) {
+    const choice = body?.tool_choice;
+    const forced = choice?.function?.name ?? choice?.name;
+    if (choice === "none" || choice?.type === "none") return false;
+    if (forced && !matchesRetrieveToolName(forced)) return false;
+    if (choice?.type === "allowed_tools" && !(Array.isArray(choice.tools) && choice.tools.some((tool) => toolNames(tool).some(matchesRetrieveToolName)))) return false;
+    const gemini = body?.toolConfig?.functionCallingConfig ?? body?.tool_config?.function_calling_config;
+    return typeof gemini?.mode !== "string" || gemini.mode.toUpperCase() !== "NONE";
   }
   var INDIRECT_CALL_HINTS = {
     omp: "from your code tool (e.g. `eval`), call `tool.mcp__ccr_retrieve_omniroute_ccr_retrieve({ hash })`",
@@ -916,7 +938,7 @@
   var CODEX_DEFERRED_NAMESPACE_RE = /^-\s+(mcp__[A-Za-z0-9_.-]+)(?::\s*(.*))?$/;
   var CCR_SERVER_ENTRY_RE = /^\s*ccr[-_]retrieve(?:\s*\(.*\))?\s*$/;
   var STANDALONE_CCR_NAMESPACE = "mcp__ccr_retrieve";
-  function namespaceListsCcrServer(list) {
+  function namespaceListsCcrServer(list, allowClippedTail) {
     const entries = [];
     let start = 0;
     let depth = 0;
@@ -930,8 +952,8 @@
         start = i + 1;
       }
     }
-    if (depth !== 0) return false;
-    entries.push(list.slice(start));
+    if (depth === 0) entries.push(list.slice(start));
+    else if (!allowClippedTail) return false;
     return entries.some((entry) => CCR_SERVER_ENTRY_RE.test(entry));
   }
   function codexDeferredNamespaceRetrieve(body) {
@@ -969,7 +991,8 @@
         namespaces.delete(namespace);
         if (section !== "available") continue;
         const servers = /^Tools of\s+(.+)$/.exec(description7);
-        if (servers && namespaceListsCcrServer(servers[1])) {
+        const allowClippedTail = namespace === "mcp__magpie" && (hasClientToolSearch || hasIncrementalTools);
+        if (servers && namespaceListsCcrServer(servers[1], allowClippedTail)) {
           namespaces.set(namespace, `${namespace}__ccr_retrieve__${CCR_RETRIEVE_TOOL_NAME}`);
         } else if (namespace === STANDALONE_CCR_NAMESPACE && description7 === "" && (hasClientToolSearch || hasIncrementalTools)) {
           namespaces.set(namespace, `${namespace}__${CCR_RETRIEVE_TOOL_NAME}`);
@@ -1009,16 +1032,14 @@
     };
     const caller = findCaller(body?.tools);
     if (!caller) return null;
-    const hasRetrieve = (section) => section.split(/\r?\n/).some(
-      (line) => /^\s*(?:[-*+]\s+)?`?omniroute_ccr_retrieve`?(?:\s+[^\r\n]*)?\s*$/.test(line)
-    );
+    const serverNames = /* @__PURE__ */ new Set(["ccr-retrieve", "ccr_retrieve", "magpie"]);
     for (const text of texts2) {
       for (const block of text.matchAll(/<mcp_servers>\s*([\s\S]*?)<\/mcp_servers>/g)) {
         const sections = [];
         const serverPattern = /<server\s+name=["']([\w.-]+)["']\s*>([^<]*)<\/server>/g;
         const servers = [...block[1].matchAll(serverPattern)];
         if (!block[1].replace(serverPattern, "").trim()) {
-          for (const xml of servers) if (["ccr-retrieve", "ccr_retrieve"].includes(xml[1])) {
+          for (const xml of servers) if (serverNames.has(xml[1])) {
             sections.push({ server: xml[1], text: xml[2] });
           }
         }
@@ -1029,7 +1050,7 @@
           if (header || /^\s*<server[\s>]/.test(line)) section = null;
           if (header) {
             const name = header[2].replace(/[`*]/g, "").trim();
-            if (["ccr-retrieve", "ccr_retrieve"].includes(name)) {
+            if (serverNames.has(name)) {
               section = { server: name, text: "" };
               sections.push(section);
             }
@@ -1038,10 +1059,13 @@
             section.text += line + "\n";
           }
         }
-        for (const section2 of sections) if (hasRetrieve(section2.text)) {
+        for (const section2 of sections) {
+          const identifier = section2.server === "magpie" ? /^`?(ccr[-_]retrieve__omniroute_ccr_retrieve)`?(?:\s|$)/ : /^`?(omniroute_ccr_retrieve)`?(?:\s|$)/;
+          const toolName = section2.text.split(/\r?\n/).map((line) => identifier.exec(line.trim().replace(/^[-*+]\s+/, ""))?.[1]).find(Boolean);
+          if (!toolName) continue;
           return {
-            toolName: CCR_RETRIEVE_TOOL_NAME,
-            callHint: `call \`${caller}\` with ServerName "${section2.server}", ToolName "${CCR_RETRIEVE_TOOL_NAME}", and Arguments { hash }`
+            toolName,
+            callHint: `call \`${caller}\` with ServerName "${section2.server}", ToolName "${toolName}", and Arguments { hash }`
           };
         }
       }
@@ -1067,11 +1091,32 @@
     }
     return null;
   }
+  function magpieHubRetrieve(body) {
+    if (!Array.isArray(body?.tools)) return null;
+    const functions = body.tools.map((tool) => tool?.function || tool);
+    for (const finder of functions) {
+      const prefix = /^((?:mcp__)?magpie[_.:-]+)?find_tools$/.exec(finder?.name);
+      if (!prefix || typeof finder.description !== "string") continue;
+      const listing = /^-[ \t]+ccr-retrieve:[ \t]+Tools:[ \t]+omniroute_ccr_retrieve(?:[ \t(,]|$)/m;
+      if (!listing.test(finder.description)) continue;
+      const caller = functions.find((fn) => fn?.name === `${prefix[1] || ""}call_tool`);
+      const fields = (caller?.parameters ?? caller?.input_schema ?? caller?.inputSchema)?.properties;
+      if (fields?.name?.type !== "string" || fields?.arguments?.type !== "object") continue;
+      return { mode: "indirect", callHint: `call ${caller.name} with name "ccr-retrieve__omniroute_ccr_retrieve" and arguments { hash }` };
+    }
+    return null;
+  }
   function detectRetrieveCapability(body, agent) {
+    if (!permitsRetrieve(body)) return { mode: "none" };
     if (callerSupportsDirectRetrieve(body)) return { mode: "direct" };
+    const codex = (agent || "").trim().toLowerCase() === "codex";
+    const eager = codex ? codexEagerRetrieve(body) : null;
+    if (eager) return { mode: "direct", toolName: eager, callHint: `call \`${eager}\` with the exact hash for original text` };
+    const hub = magpieHubRetrieve(body);
+    if (hub) return hub;
     const indirect = callerReachesRetrieveIndirectly(body, agent);
     if (indirect) return { mode: "indirect", callHint: indirect.callHint };
-    const deferred = callerAdvertisesDeferredRetrieve(body) || ((agent || "").trim().toLowerCase() === "codex" ? codexDeferredNamespaceRetrieve(body) : null);
+    const deferred = callerAdvertisesDeferredRetrieve(body) || (codex ? codexDeferredNamespaceRetrieve(body) : null);
     if (deferred) return { mode: "deferred", callHint: deferred.callHint, toolName: deferred.toolName };
     return { mode: "none" };
   }
@@ -8361,7 +8406,7 @@ ${GCF_FENCE_CLOSE}`;
   var lossy7 = false;
   var cacheImpact7 = "low";
   var defaultOn7 = true;
-  var stackPriority7 = 4;
+  var stackPriority7 = 3;
   var isSingleMode7 = false;
   var levels7 = void 0;
   var available7 = true;
@@ -8519,7 +8564,9 @@ ${GCF_FENCE_CLOSE}`;
     return { stored: false, hash, reason };
   }
   function tryStoreBlock(store, text, principalId, options = {}) {
-    const hash = hashContent(text);
+    return storeBlock(store, text, principalId, options, hashContent(text));
+  }
+  function storeBlock(store, text, principalId, options, hash) {
     const owner = principalId || ANON;
     const key = buildStoreKey(hash, principalId);
     const now = typeof options.now === "number" ? options.now : Date.now();
@@ -8613,9 +8660,9 @@ ${GCF_FENCE_CLOSE}`;
   function buildCcrReference(hash, charCount) {
     return { hash, uri: `ccr://${hash}`, marker: buildCcrMarker2(hash, charCount) };
   }
-  function buildCcrReplacementText(text, marker) {
+  function buildCcrReplacementText(text, marker, inlineHint) {
     const preamble = text.slice(0, MARKER_PREAMBLE_CHARS).trimEnd();
-    return `${preamble}\u2026 ${marker}`;
+    return `${preamble}\u2026 ${marker}${inlineHint ? ` (${inlineHint})` : ""}`;
   }
   function restoreCcr(text, map) {
     if (!map) return text;
@@ -8790,9 +8837,9 @@ ${GCF_FENCE_CLOSE}`;
       return null;
     }
     const marker = buildCcrMarker2(hash, text.length);
-    const replacement = buildCcrReplacementText(text, marker);
+    const replacement = buildCcrReplacementText(text, marker, opts.inlineHint);
     if (replacement.length >= text.length) return null;
-    const stored = tryStoreBlock(store, text, opts.principalId, { source: "compression" });
+    const stored = storeBlock(store, text, opts.principalId, { source: "compression" }, hash);
     if (!stored.stored) return null;
     return { text: replacement, hash };
   }
@@ -8819,10 +8866,10 @@ ${GCF_FENCE_CLOSE}`;
     let indirectHint = null;
     let retrievalMode = "gate_off";
     if (cfg["requireRetrieveTool"] !== false) {
-      const capability = detectRetrieveCapability(body, opts.agent);
+      const capability = detectRetrieveCapability(opts.original ?? body, opts.agent);
       retrievalMode = capability.mode;
       if (capability.mode === "none") return { ...empty, gateReason: "no_retrieve_tool", retrievalMode };
-      if (capability.mode === "indirect" || capability.mode === "deferred") indirectHint = capability.callHint || null;
+      indirectHint = capability.callHint || null;
     }
     const view = conversationView(body, opts.protocol);
     if (!view || view.segments.length === 0) return { ...empty, retrievalMode };
@@ -8846,7 +8893,8 @@ ${GCF_FENCE_CLOSE}`;
     }
     const originals = segments.map((s) => s.text);
     const corpus = minRepeat > 1 ? originals.join("\n") : "";
-    const replaceOpts = { minChars, minBlockBytes, minRepeat, corpus, principalId, rampFactor };
+    const inlineHint = opts.original && cfg.requireRetrieveTool !== false ? `only if the current task needs details absent from the visible text, ${indirectHint || `call ${CCR_RETRIEVE_TOOL_NAME} with the exact hash for original text`}` : null;
+    const replaceOpts = { minChars, minBlockBytes, minRepeat, corpus, principalId, rampFactor, inlineHint };
     const map = {};
     const replacements = [];
     let replacedCount = 0;
@@ -8882,20 +8930,21 @@ ${GCF_FENCE_CLOSE}`;
       } catch {
       }
     }
-    if (cfg["requireRetrieveTool"] !== false) {
+    if (!inlineHint && cfg["requireRetrieveTool"] !== false) {
       try {
         injectCcrProtocolInstruction(body, opts.protocol, indirectHint);
       } catch {
       }
     }
     const stats = makeStats(originalChars, newChars, Math.round(Date.now() - start), replacedCount);
-    return { body, compressed: true, stats, replacedCount, map, replacements, store, retrievalMode };
+    return { body, compressed: true, stats, replacedCount, map, replacements, store, retrievalMode, inlineHint };
   }
-  function apply12(body, ctx, cfg) {
+  function apply12(body, ctx, cfg, original) {
     try {
       if (!body || typeof body !== "object") return false;
       const ctxObj = ctx || {};
       const r = applyCcr(body, cfg, {
+        original,
         protocol: ctxObj.protocol,
         agent: ctxObj.agent,
         principalId: cfg && cfg.principalId || void 0,
@@ -8911,6 +8960,7 @@ ${GCF_FENCE_CLOSE}`;
       }
       if (ctxObj.state) {
         ctxObj.state.ccr = {
+          inlineHint: r.inlineHint,
           replacedCount: r.replacedCount,
           replacements: r.replacements,
           stats: r.stats,
@@ -9965,7 +10015,8 @@ ${GCF_FENCE_CLOSE}`;
       label: "Session Dedup",
       description: "Lossless \u2014 elides only text already sent earlier in the same session; nothing is summarized or dropped. Negligible latency overhead.",
       why: "\u540C\u4E00\u4F1A\u8BDD\u91CC\u5DF2\u7ECF\u53D1\u8FC7\u7684\u6587\u672C\uFF0C\u540E\u9762\u518D\u51FA\u73B0\u5C31\u6362\u6210\u5F15\u7528\uFF1B\u4E0D\u603B\u7ED3\u4E5F\u4E0D\u4E22\u5185\u5BB9\u3002",
-      stackPriority: 3,
+      // Dedup may only reference originals that CCR has left in the body.
+      stackPriority: 4,
       lossy: false,
       cacheImpact: "low",
       isSingleMode: false,
@@ -9989,7 +10040,7 @@ ${GCF_FENCE_CLOSE}`;
       description: "Lossless \u2014 replaces large repeated/contiguous blocks with content-addressed references instead of deleting them; the original content stays retrievable.",
       why: "\u628A\u5927\u7684\u91CD\u590D\u6216\u8FDE\u7EED\u5757\u6362\u6210\u5185\u5BB9\u5BFB\u5740\u5F15\u7528\uFF0C\u539F\u6587\u4ECD\u53EF\u53D6\u56DE\u3002",
       note: "CCR \u5904\u7406\u5386\u53F2 user/assistant \u6D88\u606F\u4E2D\u8FBE\u5230\u5927\u5C0F\u9608\u503C\u7684\u6587\u672C\u5757\uFF0C\u5C06\u5176\u6362\u6210\u53EF\u53D6\u56DE\u539F\u6587\u7684\u5F15\u7528\uFF1Bsystem \u6307\u4EE4\u4E0E\u5DE5\u5177\u8F93\u51FA\u9664\u5916\uFF0C\u9ED8\u8BA4\u4FDD\u62A4\u5F53\u524D\u8F6E\u3002\u8BF7\u52FF\u540C\u65F6\u4F7F\u7528\u5176\u4ED6\u4F1A\u5BF9\u540C\u4E00\u6279\u5386\u53F2\u6D88\u606F\u8FDB\u884C\u538B\u7F29\u3001\u6458\u8981\u6216\u6307\u9488\u66FF\u6362\u7684\u5DE5\u5177\u6216\u63D2\u4EF6\uFF0C\u540C\u4E00\u4EFD\u5185\u5BB9\u8BF7\u9009\u62E9\u4E00\u5957\u65B9\u6848\u3002\u91CD\u590D\u6539\u5199\u53EF\u80FD\u4F7F\u5F15\u7528\u6216\u53D6\u56DE\u94FE\u8DEF\u5931\u6548\uFF0C\u5BFC\u81F4\u539F\u6587\u65E0\u6CD5\u5B8C\u6574\u6062\u590D\u3002",
-      stackPriority: 4,
+      stackPriority: 3,
       lossy: false,
       cacheImpact: "low",
       isSingleMode: false,
@@ -10415,6 +10466,13 @@ ${GCF_FENCE_CLOSE}`;
     llm: false,
     omniglyph: false
   });
+  function modelMatches(model, rule) {
+    return typeof model === "string" && typeof rule === "string" && model.trim().toLowerCase() === rule.trim().toLowerCase();
+  }
+  function modelStrategyDisabled(engine, options, model) {
+    const deny = options?.modelStrategyDenylist?.[engine.id];
+    return Array.isArray(deny) && deny.some((rule) => modelMatches(model, rule));
+  }
   function strategyEnabled(engine, options = {}) {
     if (engine.available === false) return false;
     const strategies = options.strategies;
@@ -10447,7 +10505,7 @@ ${GCF_FENCE_CLOSE}`;
       lastTurns: Number.isFinite(turns) ? Math.max(0, Math.min(50, Math.floor(turns))) : 0
     };
   }
-  function guardPreservedSegments(body, ctx, options) {
+  function guardPreservedSegments(body, ctx, options, beforeBody) {
     const settings = preserveSettings(options);
     const plan = { system: settings.system, lastTurns: settings.lastTurns, turns: 0, segments: 0, bytes: 0 };
     const idle = { plan, restore: () => ({ ...plan, restored: 0, markers: 0, rolledBack: false }) };
@@ -10474,7 +10532,7 @@ ${GCF_FENCE_CLOSE}`;
       const keepSystem = settings.system && seg.role === "system";
       const keepTurn = guardFrom !== null && seg.index >= 0 && seg.index >= guardFrom;
       if (!keepSystem && !keepTurn) continue;
-      if (!snapshot) snapshot = clone(body);
+      if (!snapshot) snapshot = beforeBody && beforeBody !== body ? beforeBody : clone(body);
       plan.segments += 1;
       plan.bytes += seg.text.length;
       const marker = PRESERVE_PREFIX + markers.size + PRESERVE_SUFFIX;
@@ -10484,18 +10542,24 @@ ${GCF_FENCE_CLOSE}`;
     if (markers.size === 0) return idle;
     return {
       plan,
+      original: snapshot,
       restore() {
         const after = conversationView(body, ctx && ctx.protocol);
+        const remaining = new Set(markers.keys());
+        let invalid = false;
         if (after) {
           for (const seg of after.segments) {
             const original = markers.get(seg.text);
-            if (original !== void 0) seg.set(original);
+            if (original !== void 0) {
+              if (!remaining.delete(seg.text)) invalid = true;
+              seg.set(original);
+            } else if (typeof seg.text === "string" && seg.text.includes(PRESERVE_PREFIX)) {
+              invalid = true;
+            }
           }
         }
-        const scan = conversationView(body, ctx && ctx.protocol);
-        const leftover = scan ? scan.segments.some((seg) => typeof seg.text === "string" && seg.text.includes(PRESERVE_PREFIX)) : false;
-        if (leftover) {
-          restore(body, snapshot);
+        if (invalid || remaining.size > 0) {
+          restore(body, clone(snapshot));
           return { ...plan, restored: 0, markers: markers.size, rolledBack: true };
         }
         return { ...plan, restored: markers.size, markers: markers.size, rolledBack: false };
@@ -10561,7 +10625,7 @@ ${GCF_FENCE_CLOSE}`;
     for (const replacement of replacements) {
       const original = before[replacement.index];
       if (typeof original !== "string" || ccr.map?.[replacement.hash] !== original) continue;
-      const expected = buildCcrReplacementText(original, buildCcrMarker2(replacement.hash, original.length));
+      const expected = buildCcrReplacementText(original, buildCcrMarker2(replacement.hash, original.length), ccr.inlineHint);
       const count2 = counts.get(expected) || 0;
       if (replacement.text === expected && count2 > 0) {
         passed++;
@@ -10613,6 +10677,7 @@ ${GCF_FENCE_CLOSE}`;
   }
   function runPipeline(body, ctx, options = {}, beforeBody = null) {
     const started = Date.now();
+    const model = ctx.model || body.model;
     const limit = Number(options.maxBytes);
     const maxBytes = Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : DEFAULT_MAX_BODY_BYTES;
     const budget = Number(options.budgetMs);
@@ -10646,7 +10711,7 @@ ${GCF_FENCE_CLOSE}`;
           id: engine.id,
           label: engine.label || engine.id,
           available: engine.available !== false,
-          enabled: strategyEnabled(engine, options),
+          enabled: strategyEnabled(engine, options) && !modelStrategyDisabled(engine, options, model),
           status: "skipped",
           reason: "body_too_large",
           beforeBytes: bytes,
@@ -10658,12 +10723,24 @@ ${GCF_FENCE_CLOSE}`;
     const beforeBytes = byteLength2(body);
     const records = [];
     ctx.state = ctx.state || {};
-    const guard = guardPreservedSegments(body, ctx, options);
+    const guard = guardPreservedSegments(body, ctx, options, beforeBody);
     let failOpen = 0, roundTripsChecked = 0, roundTripsPassed = 0, budgetHit = 0;
     let currentBytes = beforeBytes;
     if (guard.plan.segments > 0) currentBytes = byteLength2(body);
     for (const engine of PIPELINE) {
-      const record = { id: engine.id, label: engine.label || engine.id, available: engine.available !== false, enabled: strategyEnabled(engine, options), status: "skipped", reason: engine.available === false ? "unavailable" : "disabled", beforeBytes: currentBytes, afterBytes: 0, ms: 0 };
+      const configured = strategyEnabled(engine, options);
+      const excluded = configured && modelStrategyDisabled(engine, options, model);
+      const record = {
+        id: engine.id,
+        label: engine.label || engine.id,
+        available: engine.available !== false,
+        enabled: configured && !excluded,
+        status: "skipped",
+        reason: engine.available === false ? "unavailable" : excluded ? "model_denylist" : "disabled",
+        beforeBytes: currentBytes,
+        afterBytes: 0,
+        ms: 0
+      };
       if (!record.enabled) {
         record.afterBytes = currentBytes;
         records.push(record);
@@ -10681,7 +10758,7 @@ ${GCF_FENCE_CLOSE}`;
       const stateSnapshot = clone(ctx.state);
       try {
         const cfg = engineConfig(engine, options);
-        const changed = engine.apply(body, ctx, cfg) === true;
+        const changed = engine.apply(body, ctx, cfg, engine.id === "ccr" ? guard.original : void 0) === true;
         if (engine.id === "ccr" && ctx.state && ctx.state.ccrRetrievalMode) {
           record.retrieval = ctx.state.ccrRetrievalMode;
         }

@@ -52,7 +52,7 @@ const chatWithTool = (text) => ({
 export async function run() {
   // ---- 元数据 ----
   check("meta id", id === "ccr")
-  check("meta lossless", lossy === false && defaultOn === true && stackPriority === 4)
+    check("meta lossless", lossy === false && defaultOn === true && stackPriority === 3)
   check("schema 有 minBlockBytes/minRepeat", configSchema.some((f) => f.key === "minBlockBytes") && configSchema.some((f) => f.key === "minRepeat"))
 
   // ---- 工具函数 ----

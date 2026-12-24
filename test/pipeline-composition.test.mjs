@@ -20,6 +20,40 @@ const original = [
 ]
 
 export async function run() {
+  const archived = Array.from({ length: 100 }, (_, index) =>
+    `Archived canary record ${index}, expected source contents.\n`).join("") + "Final record: BIRCH-83749."
+  const retrieval = "omniroute_ccr_retrieve"
+  const replay = {
+    tools: [{ type: "function", name: retrieval }],
+    input: [
+      { role: "user", content: archived },
+      { role: "assistant", content: "Archived." },
+      { role: "user", content: "Return the final record." },
+      { type: "function_call", name: retrieval, call_id: "call_archive", arguments: "{}" },
+      { type: "function_call_output", call_id: "call_archive", output: archived },
+    ],
+  }
+  const replayOptions = {
+    preserve: { system: true }, strategies: { "session-dedup": true, ccr: true, lite: true, headroom: true },
+  }
+  const held = structuredClone(replay)
+  held.model = "example/flash"
+  const rules = { ...replayOptions, modelStrategyDenylist: { ccr: ["EXAMPLE/FLASH"] } }
+  const heldReport = runPipeline(held, ctxFor("responses"), rules)
+  check("model exclusion disables only the named strategy", heldReport.strategies.some(row =>
+    row.id === "ccr" && !row.enabled && row.reason === "model_denylist") &&
+    heldReport.strategies.some(row => row.id === "session-dedup" && row.enabled) &&
+    !JSON.stringify(held).includes("[CCR retrieve hash="))
+  const permitted = structuredClone(replay)
+  permitted.model = "example/flash-v2"
+  check("model exclusion matches the full identifier",
+    runPipeline(permitted, ctxFor("responses"), rules).strategies.some(row => row.id === "ccr" && row.status === "hit"))
+  const replayReport = runPipeline(replay, ctxFor("responses"), replayOptions)
+  check("CCR composes with dedup without folding its own tool result back to an absent original",
+    replayReport.strategies.find(row => row.id === "ccr")?.status === "hit" &&
+    replay.input[0].content.includes("[CCR retrieve hash=") &&
+    replay.input.at(-1).output === archived && replayReport.failOpen === 0)
+
   const table = Array.from({ length: 12 }, (_, i) => ({ id: i, status: "active", region: "eu" }))
   const encoded = encodeGeneric(table)
   check("GCF constant scalar columns are factored in header", encoded.includes("status=active") && encoded.includes("region=eu"))
