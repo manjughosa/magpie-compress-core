@@ -55,7 +55,7 @@ export const lossy = false
 export const cacheImpact = "low"
 
 export const defaultOn = true
-export const stackPriority = 4
+export const stackPriority = 3
 export const isSingleMode = false
 export const levels = undefined
 export const available = true
@@ -261,7 +261,10 @@ function rejectStore(store, hash, reason) {
  * 上游的持久层写入（persistEntry）在这里不存在——store 本身就活不过这次请求。
  */
 export function tryStoreBlock(store, text, principalId, options = {}) {
-  const hash = hashContent(text)
+  return storeBlock(store, text, principalId, options, hashContent(text))
+}
+
+function storeBlock(store, text, principalId, options, hash) {
   const owner = principalId || ANON
   const key = buildStoreKey(hash, principalId)
   const now = typeof options.now === "number" ? options.now : Date.now()
@@ -375,9 +378,9 @@ export function buildCcrReference(hash, charCount) {
 }
 
 /** 原文前 200 字符 + marker；上游 #7746：永远不要只留裸 marker。 */
-export function buildCcrReplacementText(text, marker) {
+export function buildCcrReplacementText(text, marker, inlineHint) {
   const preamble = text.slice(0, MARKER_PREAMBLE_CHARS).trimEnd()
-  return `${preamble}… ${marker}`
+  return `${preamble}… ${marker}${inlineHint ? ` (${inlineHint})` : ""}`
 }
 
 /** 把 marker 换回原文（map 来自 ctx.state.ccr）。 */
@@ -604,10 +607,10 @@ function maybeCcrReplace(text, opts, store) {
   }
 
   const marker = buildCcrMarker(hash, text.length)
-  const replacement = buildCcrReplacementText(text, marker)
+  const replacement = buildCcrReplacementText(text, marker, opts.inlineHint)
   if (replacement.length >= text.length) return null
 
-  const stored = tryStoreBlock(store, text, opts.principalId, { source: "compression" })
+  const stored = storeBlock(store, text, opts.principalId, { source: "compression" }, hash)
   if (!stored.stored) return null
   return { text: replacement, hash }
 }
@@ -650,10 +653,10 @@ export function applyCcr(body, cfg, opts) {
   let indirectHint = null
   let retrievalMode = "gate_off"
   if (cfg["requireRetrieveTool"] !== false) {
-    const capability = detectRetrieveCapability(body, opts.agent)
+    const capability = detectRetrieveCapability(opts.original ?? body, opts.agent)
     retrievalMode = capability.mode
     if (capability.mode === "none") return { ...empty, gateReason: "no_retrieve_tool", retrievalMode }
-    if (capability.mode === "indirect" || capability.mode === "deferred") indirectHint = capability.callHint || null
+    indirectHint = capability.callHint || null
   }
 
   const view = conversationView(body, opts.protocol)
@@ -686,7 +689,10 @@ export function applyCcr(body, cfg, opts) {
   }
   const originals = segments.map((s) => s.text)
   const corpus = minRepeat > 1 ? originals.join("\n") : ""
-  const replaceOpts = { minChars, minBlockBytes, minRepeat, corpus, principalId, rampFactor }
+  const inlineHint = opts.original && cfg.requireRetrieveTool !== false
+    ? `only if the current task needs details absent from the visible text, ${indirectHint || `call ${CCR_RETRIEVE_TOOL_NAME} with the exact hash for original text`}`
+    : null
+  const replaceOpts = { minChars, minBlockBytes, minRepeat, corpus, principalId, rampFactor, inlineHint }
 
   const map = {}
   const replacements = []
@@ -730,7 +736,7 @@ export function applyCcr(body, cfg, opts) {
 
   // #8033：教能取回的调用方 marker → 工具契约（幂等，一次会话只插一条）。
   // 间接可达时注入变体（教模型从 code tool 调 retrieve）。
-  if (cfg["requireRetrieveTool"] !== false) {
+  if (!inlineHint && cfg["requireRetrieveTool"] !== false) {
     try {
       injectCcrProtocolInstruction(body, opts.protocol, indirectHint)
     } catch {
@@ -739,16 +745,17 @@ export function applyCcr(body, cfg, opts) {
   }
 
   const stats = makeStats(originalChars, newChars, Math.round(Date.now() - start), replacedCount)
-  return { body, compressed: true, stats, replacedCount, map, replacements, store, retrievalMode }
+  return { body, compressed: true, stats, replacedCount, map, replacements, store, retrievalMode, inlineHint }
 }
 
 // ─── 中间件引擎包装 ─────────────────────────────────────────────────────────
 
-export function apply(body, ctx, cfg) {
+export function apply(body, ctx, cfg, original) {
   try {
     if (!body || typeof body !== "object") return false
     const ctxObj = ctx || {}
     const r = applyCcr(body, cfg, {
+      original,
       protocol: ctxObj.protocol,
       agent: ctxObj.agent,
       principalId: (cfg && cfg.principalId) || undefined, // 不能用 session：retrieve server 看不到会话，查的是 anon 区
@@ -769,6 +776,7 @@ export function apply(body, ctx, cfg) {
       // 共享 store 不塞进 state——pipeline 每个引擎前都 structuredClone(ctx.state)，
       // 全量 store 进去会被深拷贝一整轮。
       ctxObj.state.ccr = {
+        inlineHint: r.inlineHint,
         replacedCount: r.replacedCount,
         replacements: r.replacements,
         stats: r.stats,

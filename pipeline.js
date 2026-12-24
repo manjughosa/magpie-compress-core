@@ -83,6 +83,16 @@ export const DEFAULT_STRATEGIES = Object.freeze({
   llm: false,
   omniglyph: false,
 })
+function modelMatches(model, rule) {
+  return typeof model === "string" && typeof rule === "string" &&
+    model.trim().toLowerCase() === rule.trim().toLowerCase()
+}
+
+function modelStrategyDisabled(engine, options, model) {
+  const deny = options?.modelStrategyDenylist?.[engine.id]
+  return Array.isArray(deny) && deny.some(rule => modelMatches(model, rule))
+}
+
 export function strategyEnabled(engine, options = {}) {
   if (engine.available === false) return false
   const strategies = options.strategies
@@ -125,7 +135,7 @@ function preserveSettings(options) {
   }
 }
 
-function guardPreservedSegments(body, ctx, options) {
+function guardPreservedSegments(body, ctx, options, beforeBody) {
   const settings = preserveSettings(options)
   const plan = { system: settings.system, lastTurns: settings.lastTurns, turns: 0, segments: 0, bytes: 0 }
   const idle = { plan, restore: () => ({ ...plan, restored: 0, markers: 0, rolledBack: false }) }
@@ -151,7 +161,7 @@ function guardPreservedSegments(body, ctx, options) {
     const keepSystem = settings.system && seg.role === "system"
     const keepTurn = guardFrom !== null && seg.index >= 0 && seg.index >= guardFrom
     if (!keepSystem && !keepTurn) continue
-    if (!snapshot) snapshot = clone(body)
+    if (!snapshot) snapshot = beforeBody && beforeBody !== body ? beforeBody : clone(body)
     plan.segments += 1
     plan.bytes += seg.text.length
     const marker = PRESERVE_PREFIX + markers.size + PRESERVE_SUFFIX
@@ -161,18 +171,24 @@ function guardPreservedSegments(body, ctx, options) {
   if (markers.size === 0) return idle
   return {
     plan,
+    original: snapshot,
     restore() {
       const after = conversationView(body, ctx && ctx.protocol)
+      const remaining = new Set(markers.keys())
+      let invalid = false
       if (after) {
         for (const seg of after.segments) {
           const original = markers.get(seg.text)
-          if (original !== undefined) seg.set(original)
+          if (original !== undefined) {
+            if (!remaining.delete(seg.text)) invalid = true
+            seg.set(original)
+          } else if (typeof seg.text === "string" && seg.text.includes(PRESERVE_PREFIX)) {
+            invalid = true
+          }
         }
       }
-      const scan = conversationView(body, ctx && ctx.protocol)
-      const leftover = scan ? scan.segments.some(seg => typeof seg.text === "string" && seg.text.includes(PRESERVE_PREFIX)) : false
-      if (leftover) {
-        restore(body, snapshot)
+      if (invalid || remaining.size > 0) {
+        restore(body, clone(snapshot))
         return { ...plan, restored: 0, markers: markers.size, rolledBack: true }
       }
       return { ...plan, restored: markers.size, markers: markers.size, rolledBack: false }
@@ -236,7 +252,7 @@ function ccrRoundTrip(beforeBody, body, ctx) {
   for (const replacement of replacements) {
     const original = before[replacement.index]
     if (typeof original !== "string" || ccr.map?.[replacement.hash] !== original) continue
-    const expected = buildCcrReplacementText(original, buildCcrMarker(replacement.hash, original.length))
+    const expected = buildCcrReplacementText(original, buildCcrMarker(replacement.hash, original.length), ccr.inlineHint)
     const count = counts.get(expected) || 0
     if (replacement.text === expected && count > 0) {
       passed++
@@ -328,6 +344,7 @@ function leanctxRoundTrip(beforeBody, body, ctx) {
 }
 export function runPipeline(body, ctx, options = {}, beforeBody = null) {
   const started = Date.now()
+  const model = ctx.model || body.model
   const limit = Number(options.maxBytes)
   const maxBytes = Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : DEFAULT_MAX_BODY_BYTES
   const budget = Number(options.budgetMs)
@@ -346,7 +363,8 @@ export function runPipeline(body, ctx, options = {}, beforeBody = null) {
       tooLarge: true, maxBytes,
       strategies: PIPELINE.map((engine) => ({
         id: engine.id, label: engine.label || engine.id, available: engine.available !== false,
-        enabled: strategyEnabled(engine, options), status: "skipped", reason: "body_too_large",
+        enabled: strategyEnabled(engine, options) && !modelStrategyDisabled(engine, options, model),
+        status: "skipped", reason: "body_too_large",
         beforeBytes: bytes, afterBytes: bytes, ms: 0,
       })),
     }
@@ -354,7 +372,7 @@ export function runPipeline(body, ctx, options = {}, beforeBody = null) {
   const beforeBytes = byteLength(body)
   const records = []
   ctx.state = ctx.state || {}
-  const guard = guardPreservedSegments(body, ctx, options)
+  const guard = guardPreservedSegments(body, ctx, options, beforeBody)
   let failOpen = 0, roundTripsChecked = 0, roundTripsPassed = 0, budgetHit = 0
   // Measured once per shape the body takes, not once per engine: byteLength is
   // a JSON.stringify plus an encode, and on a large body that is the whole
@@ -365,7 +383,14 @@ export function runPipeline(body, ctx, options = {}, beforeBody = null) {
   // 无保护段时不重测，省掉一次大 body 的 stringify。
   if (guard.plan.segments > 0) currentBytes = byteLength(body)
   for (const engine of PIPELINE) {
-    const record = { id: engine.id, label: engine.label || engine.id, available: engine.available !== false, enabled: strategyEnabled(engine, options), status: "skipped", reason: engine.available === false ? "unavailable" : "disabled", beforeBytes: currentBytes, afterBytes: 0, ms: 0 }
+    const configured = strategyEnabled(engine, options)
+    const excluded = configured && modelStrategyDisabled(engine, options, model)
+    const record = {
+      id: engine.id, label: engine.label || engine.id, available: engine.available !== false,
+      enabled: configured && !excluded, status: "skipped",
+      reason: engine.available === false ? "unavailable" : excluded ? "model_denylist" : "disabled",
+      beforeBytes: currentBytes, afterBytes: 0, ms: 0,
+    }
     if (!record.enabled) { record.afterBytes = currentBytes; records.push(record); continue }
     if (budgetMs > 0 && Date.now() - started > budgetMs) {
       record.reason = "budget_exceeded"
@@ -379,7 +404,7 @@ export function runPipeline(body, ctx, options = {}, beforeBody = null) {
     const stateSnapshot = clone(ctx.state)
     try {
       const cfg = engineConfig(engine, options)
-      const changed = engine.apply(body, ctx, cfg) === true
+      const changed = engine.apply(body, ctx, cfg, engine.id === "ccr" ? guard.original : undefined) === true
       // ccr 的能力判定结果（direct / indirect / deferred / gate_off）。客户端升级把
       // 门控掀掉时，这一行会直接出现在 requests.jsonl 里，不用再靠猜。
       if (engine.id === "ccr" && ctx.state && ctx.state.ccrRetrievalMode) {
