@@ -49,6 +49,8 @@ A fresh install uses the Safe preset below: `session-dedup`, `ccr`, `lite` and `
 
 For the optional LLM backend configure `"llm": {"model": "workbuddy-2/cn:deepseek-v4.1-flash", "timeoutMs": 12000}` and enable `strategies.llm: true`. Only the trusted Bun host calls it, using local `http://127.0.0.1:3425/v1` by default; the synchronous moejs fallback never waits for it.
 
+To skip an individual strategy on a route, add `"modelStrategyDenylist": {"ccr": ["provider/model"]}` to the plugin options. Matching uses the full model identifier, ignoring case. Other strategies and models keep their configured settings. Telemetry records the strategy skip as `model_denylist`.
+
 ## ccr and retrieve: where the compressed text goes
 
 ccr is the "replace a large block with a tag" strategy. What makes it different from the other strategies: **not one byte of the original is deleted — it is moved.**

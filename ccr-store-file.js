@@ -105,13 +105,11 @@ async function writeStoreFile(file, store, knownKeys) {
         // a key we already knew but removed locally is an intentional eviction.
         if (!keys.has(key) && !knownKeys.has(key)) doc.entries.push([key, entry])
       }
-      for (const [k, v] of old.retrievalCounts) {
-        if (v > (doc.retrievalCounts.find(([dk]) => dk === k)?.[1] || 0)) {
-          const idx = doc.retrievalCounts.findIndex(([dk]) => dk === k)
-          if (idx === -1) doc.retrievalCounts.push([k, v])
-          else doc.retrievalCounts[idx][1] = v
-        }
+      const counts = new Map(doc.retrievalCounts)
+      for (const [key, count] of old.retrievalCounts) {
+        if (count > (counts.get(key) || 0)) counts.set(key, count)
       }
+      doc.retrievalCounts = [...counts]
     } catch {
       // 没有旧文件可合并，直接写
     }

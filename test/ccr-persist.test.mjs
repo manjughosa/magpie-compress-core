@@ -153,6 +153,34 @@ export async function run() {
     check("P-4b 写不出去时 flushNow 报 false", (await h.flushNow()) === false)
   }
 
+  // P-4c 句柄加载后，另一个写入方可能已经更新了盘上的取回计数。
+  {
+    const countsFile = join(dir, "merge-counts.json")
+    const disk = makeStore()
+    disk.retrievalCounts.set("disk-higher", 1)
+    writeFileSync(countsFile, JSON.stringify(serializeCcrStore(disk)))
+    const writer = createPersistentCcrStore(countsFile)
+    await writer.ready
+    const localCounts = writer.get().retrievalCounts
+    localCounts.set("disk-higher", 2)
+    localCounts.set("local-higher", 7)
+    localCounts.set("local-only", 4)
+
+    disk.retrievalCounts.set("disk-higher", 5)
+    disk.retrievalCounts.set("local-higher", 3)
+    disk.retrievalCounts.set("disk-only", 6)
+    writeFileSync(countsFile, JSON.stringify(serializeCcrStore(disk)))
+
+    writer.persist()
+    check("P-4c 合并后的取回计数已落盘", (await writer.flushNow()) === true)
+    const { retrievalCounts } = JSON.parse(await readFile(countsFile, "utf8"))
+    check("P-4c 重叠计数取较大值，保留两边独有的计数",
+      JSON.stringify(retrievalCounts) === JSON.stringify([
+        ["disk-higher", 5], ["local-higher", 7], ["local-only", 4], ["disk-only", 6],
+      ]), retrievalCounts)
+    check("P-4c 写盘合并不修改句柄里的计数", localCounts.get("disk-higher") === 2 && !localCounts.has("disk-only"))
+  }
+
   // P-5 端到端：声明 retrieve 工具的 body → 共享 store 命中 → 落盘 →
   // 从磁盘水合 → handleCcrRetrieve 兑现原文（marker round-trip）
   {

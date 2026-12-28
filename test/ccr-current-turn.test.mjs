@@ -92,4 +92,65 @@ export async function run() {
   const noGateBefore = JSON.stringify(noGate)
   const noGateResult = applyCcr(noGate, { requireRetrieveTool: false }, { protocol: "chat" })
   check("CT-11 disabling the retrieval gate does not disable current-turn protection", !noGateResult.compressed && JSON.stringify(noGate) === noGateBefore)
+
+  const summary = "Deferred tool namespaces:\n- mcp__magpie: Tools of ccr-retrieve, magpie-memory"
+  const search = { type: "tool_search", execution: "client" }
+  const clipped = "Deferred tool namespaces:\n- mcp__magpie: Tools of ccr-retrieve, magpie-artifacts (Pages (reports, charts), other (more…"
+  const router = { name: "call_mcp_tool", parameters: { type: "object", properties: {
+    ServerName: { type: "string" }, ToolName: { type: "string" }, Arguments: { type: "object" },
+  } } }
+  const finder = { name: "magpie__find_tools", description: "Tools of ccr-retrieve, other.\n- ccr-retrieve: Tools: omniroute_ccr_retrieve (Read text)." }
+  const caller = { name: "magpie__call_tool", parameters: { properties: { name: { type: "string" }, arguments: { type: "object" } } } }
+  const dispatch = fn => ({ type: "function", function: fn })
+  for (const [agent, protocol, tools, declaration, mode] of [
+    ["codex", "responses", [search], summary, "deferred"],
+    ["codex", "responses", [search], clipped, "deferred"],
+    ["codex", "responses", [search], clipped.replace("…", "..."), "deferred"],
+    ["codex", "responses", [search], clipped + " tool description", "deferred"],
+    ["codex", "responses", [search], clipped.replace("ccr-retrieve,", "ccr-retrieve ("), "none"],
+    ["codex", "responses", [{ type: "tool_search", execution: "server" }], clipped + " tool description", "none"],
+    ["codex", "responses", [], clipped, "none"],
+    ["codex", "responses", [search], clipped.replace("ccr-retrieve,", "ccr-retrieve.status,"), "none"],
+    ["codex", "responses", [search], clipped.replace("ccr-retrieve,", "other (ccr-retrieve,"), "none"],
+    ["codex", "responses", [search], clipped + "\nRemoved deferred tool namespaces:\n- mcp__magpie", "none"],
+    ["codex", "responses", [search], clipped + "\n... 3 additional namespaces omitted.", "none"],
+    ["codex", "responses", [TOOL], "system", "direct"],
+    ["claude", "anthropic", [], "Deferred tools:\nmcp__magpie__ccr_retrieve__omniroute_ccr_retrieve", "deferred"],
+    ["agy", "gemini", [{ functionDeclarations: [router] }], "<mcp_servers>\n# magpie\nLazy:\nccr-retrieve__omniroute_ccr_retrieve\n</mcp_servers>", "deferred"],
+    ["agy", "gemini", [{ functionDeclarations: [router] }], "<mcp_servers>\n# other\nLazy:\nccr-retrieve__omniroute_ccr_retrieve\n</mcp_servers>", "none"],
+    ["agy", "gemini", [{ functionDeclarations: [router] }], "<mcp_servers>\n# magpie\nLazy:\nomniroute_ccr_retrieve\n</mcp_servers>", "none"],
+    ["dsh", "chat", [dispatch(finder), dispatch(caller)], "system", "indirect"],
+    ["dsh", "chat", [dispatch(finder)], "system", "none"],
+    ["dsh", "chat", [dispatch(finder), dispatch({ ...caller, name: "other__call_tool" })], "system", "none"],
+    ["dsh", "chat", [dispatch(finder), dispatch({ ...caller, parameters: {} })], "system", "none"],
+    ["dsh", "chat", [dispatch({ ...finder, description: "Tools of other." }), dispatch(caller)], "system", "none"],
+    ["codex", "responses", [search], summary + "\nRemoved deferred tool namespaces:\n- mcp__magpie", "none"],
+    ["codex", "responses", [search], "system", "none"],
+  ]) {
+    const body = messages(protocol, [["user", OLD], ["assistant", "ack"], ["user", CURRENT + summary]])
+    body.tools = tools
+    if (protocol === "responses") {
+      body.instructions = "Keep exactly.\n\n\nKeep exactly."
+      body.input.unshift({ role: "developer", content: [{ type: "input_text", text: declaration }] })
+    } else if (protocol === "gemini") body.systemInstruction = { parts: [{ text: declaration }] }
+    else if (protocol === "anthropic") body.system = declaration
+    else body.messages.unshift({ role: "system", content: declaration })
+    const before = JSON.stringify(body)
+    const systems = () => conversationView(body, protocol).segments.filter(seg => seg.role === "system").map(seg => seg.text)
+    const protectedText = JSON.stringify(systems())
+    const store = makeStore()
+    const report = runPipeline(body, { agent, protocol, ccrStore: store }, ccrOnly({}, { system: true }))
+    const row = report.strategies.find(entry => entry.id === "ccr")
+    const label = `CT-12 ${agent} ${mode}`
+    check(`${label} recognizes original declarations`, row.retrieval === mode && !report.failOpen)
+    check(`${label} preserves system and current turn`, !report.preserved.rolledBack &&
+      JSON.stringify(systems()) === protectedText && userTexts(body, protocol).at(-1) === CURRENT + summary)
+    if (mode === "none") {
+      check(`${label} no invented tool`, row.reason === "no_retrieve_tool" && JSON.stringify(body) === before && !store.entries.size)
+    } else {
+      const folded = userTexts(body, protocol)[0]
+      check(`${label} usable reference`, report.savedBytes > 0 && folded.includes(hashContent(OLD)) &&
+        folded.includes("omniroute_ccr_retrieve") && retrieveBlock(store, hashContent(OLD)) === OLD)
+    }
+  }
 }

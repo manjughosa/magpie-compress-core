@@ -49,6 +49,8 @@ OmniGlyph 默认关闭、无 npm 依赖。它只处理 8000–28080 字符、单
 
 LLM 后端可在面板直接配置，或在 options 里写入 `"llm": {"model": "workbuddy-2/cn:deepseek-v4.1-flash", "timeoutMs": 12000}` 并打开 `strategies.llm: true`。仅可信 Bun 宿主发请求，默认使用本机 `http://127.0.0.1:3425/v1`；同步 moejs fallback 不会等待异步后端。
 
+如需对特定路由关闭单项策略，在插件 options 中加入 `"modelStrategyDenylist": {"ccr": ["provider/model"]}`。模型标识按完整名称匹配，忽略大小写。其他策略和模型仍使用原配置，命中排除条件的策略记录为 `model_denylist`。
+
 ## ccr 与 retrieve：压掉的东西去哪了
 
 ccr 是「把大段文本换成一个标签」的策略。它和其他压缩不一样的地方是：**原文一字不删，只是挪了个地方**。

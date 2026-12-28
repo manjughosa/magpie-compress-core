@@ -44,7 +44,9 @@ function toolNames(tool) {
   if (typeof tool.name === "string") out.push(tool.name)
   if (tool.function && typeof tool.function.name === "string") out.push(tool.function.name)
   // Responses API：{ type: "mcp", server_label: "ccr-retrieve" } 不写全名。
-  if (tool.type === "mcp" && ["ccr-retrieve", "ccr_retrieve"].includes(tool.server_label)) {
+  const allowList = tool.allowed_tools?.tool_names ?? tool.allowed_tools
+  if (tool.type === "mcp" && ["ccr-retrieve", "ccr_retrieve"].includes(tool.server_label) &&
+      (allowList == null || (Array.isArray(allowList) && allowList.includes(CCR_RETRIEVE_TOOL_NAME)))) {
     out.push(`mcp__${tool.server_label}__${CCR_RETRIEVE_TOOL_NAME}`)
   }
   return out
@@ -63,6 +65,32 @@ export function callerSupportsDirectRetrieve(body) {
 
 // 兼容旧名字。
 export const callerSupportsCcrRetrieve = callerSupportsDirectRetrieve
+
+// Responses Lite advertises eager functions in the leading private
+// additional_tools item. It is separate from the deferred namespace summary.
+function codexEagerRetrieve(body) {
+  const item = Array.isArray(body?.input) ? body.input[0] : null
+  if (item?.type !== "additional_tools" || item.role !== "developer" || !Array.isArray(item.tools)) return null
+  for (const namespace of item.tools) {
+    if (namespace?.type !== "namespace" || !Array.isArray(namespace.tools)) continue
+    const name = namespace.tools.find(tool => tool?.type === "function" && matchesRetrieveToolName(tool.name))?.name
+    if (!name) continue
+    if (namespace.name === "functions") return name
+    if (typeof namespace.name === "string" && /^mcp__[\w.-]+$/.test(namespace.name)) return `${namespace.name}__${name}`
+  }
+  return null
+}
+
+function permitsRetrieve(body) {
+  const choice = body?.tool_choice
+  const forced = choice?.function?.name ?? choice?.name
+  if (choice === "none" || choice?.type === "none") return false
+  if (forced && !matchesRetrieveToolName(forced)) return false
+  if (choice?.type === "allowed_tools" &&
+      !(Array.isArray(choice.tools) && choice.tools.some(tool => toolNames(tool).some(matchesRetrieveToolName)))) return false
+  const gemini = body?.toolConfig?.functionCallingConfig ?? body?.tool_config?.function_calling_config
+  return typeof gemini?.mode !== "string" || gemini.mode.toUpperCase() !== "NONE"
+}
 
 /** 各 agent 的 code tool 调用提示词。 */
 export const INDIRECT_CALL_HINTS = {
@@ -171,7 +199,7 @@ const CODEX_DEFERRED_NAMESPACE_RE = /^-\s+(mcp__[A-Za-z0-9_.-]+)(?::\s*(.*))?$/
 const CCR_SERVER_ENTRY_RE = /^\s*ccr[-_]retrieve(?:\s*\(.*\))?\s*$/
 const STANDALONE_CCR_NAMESPACE = "mcp__ccr_retrieve"
 
-function namespaceListsCcrServer(list) {
+function namespaceListsCcrServer(list, allowClippedTail) {
   const entries = []
   let start = 0
   let depth = 0
@@ -185,8 +213,8 @@ function namespaceListsCcrServer(list) {
       start = i + 1
     }
   }
-  if (depth !== 0) return false
-  entries.push(list.slice(start))
+  if (depth === 0) entries.push(list.slice(start))
+  else if (!allowClippedTail) return false
   return entries.some(entry => CCR_SERVER_ENTRY_RE.test(entry))
 }
 
@@ -230,7 +258,8 @@ function codexDeferredNamespaceRetrieve(body) {
       namespaces.delete(namespace)
       if (section !== "available") continue
       const servers = /^Tools of\s+(.+)$/.exec(description)
-      if (servers && namespaceListsCcrServer(servers[1])) {
+      const allowClippedTail = namespace === "mcp__magpie" && (hasClientToolSearch || hasIncrementalTools)
+      if (servers && namespaceListsCcrServer(servers[1], allowClippedTail)) {
         namespaces.set(namespace, `${namespace}__ccr_retrieve__${CCR_RETRIEVE_TOOL_NAME}`)
       } else if (namespace === STANDALONE_CCR_NAMESPACE && description === "" && (hasClientToolSearch || hasIncrementalTools)) {
         namespaces.set(namespace, `${namespace}__${CCR_RETRIEVE_TOOL_NAME}`)
@@ -276,16 +305,14 @@ function routedMcpRetrieve(body, texts) {
   }
   const caller = findCaller(body?.tools)
   if (!caller) return null
-  const hasRetrieve = (section) => section.split(/\r?\n/).some(line =>
-    /^\s*(?:[-*+]\s+)?`?omniroute_ccr_retrieve`?(?:\s+[^\r\n]*)?\s*$/.test(line)
-  )
+  const serverNames = new Set(["ccr-retrieve", "ccr_retrieve", "magpie"])
   for (const text of texts) {
     for (const block of text.matchAll(/<mcp_servers>\s*([\s\S]*?)<\/mcp_servers>/g)) {
       const sections = []
       const serverPattern = /<server\s+name=["']([\w.-]+)["']\s*>([^<]*)<\/server>/g
       const servers = [...block[1].matchAll(serverPattern)]
       if (!block[1].replace(serverPattern, "").trim()) {
-        for (const xml of servers) if (["ccr-retrieve", "ccr_retrieve"].includes(xml[1])) {
+        for (const xml of servers) if (serverNames.has(xml[1])) {
           sections.push({ server: xml[1], text: xml[2] })
         }
       }
@@ -300,7 +327,7 @@ function routedMcpRetrieve(body, texts) {
           // Real agy uses "# ccr-retrieve" with Eager:/Lazy: groups; also accept
           // "## ccr-retrieve" headings. Skip the documented placeholder header.
           const name = header[2].replace(/[`*]/g, "").trim()
-          if (["ccr-retrieve", "ccr_retrieve"].includes(name)) {
+          if (serverNames.has(name)) {
             section = { server: name, text: "" }
             sections.push(section)
           }
@@ -310,10 +337,16 @@ function routedMcpRetrieve(body, texts) {
           section.text += line + "\n"
         }
       }
-      for (const section of sections) if (hasRetrieve(section.text)) {
+      for (const section of sections) {
+        const identifier = section.server === "magpie"
+          ? /^`?(ccr[-_]retrieve__omniroute_ccr_retrieve)`?(?:\s|$)/
+          : /^`?(omniroute_ccr_retrieve)`?(?:\s|$)/
+        const toolName = section.text.split(/\r?\n/).map(line =>
+          identifier.exec(line.trim().replace(/^[-*+]\s+/, ""))?.[1]).find(Boolean)
+        if (!toolName) continue
         return {
-          toolName: CCR_RETRIEVE_TOOL_NAME,
-          callHint: `call \`${caller}\` with ServerName \"${section.server}\", ToolName \"${CCR_RETRIEVE_TOOL_NAME}\", and Arguments { hash }`,
+          toolName,
+          callHint: `call \`${caller}\` with ServerName "${section.server}", ToolName "${toolName}", and Arguments { hash }`,
         }
       }
     }
@@ -345,6 +378,22 @@ export function callerAdvertisesDeferredRetrieve(body) {
   return null
 }
 
+function magpieHubRetrieve(body) {
+  if (!Array.isArray(body?.tools)) return null
+  const functions = body.tools.map(tool => tool?.function || tool)
+  for (const finder of functions) {
+    const prefix = /^((?:mcp__)?magpie[_.:-]+)?find_tools$/.exec(finder?.name)
+    if (!prefix || typeof finder.description !== "string") continue
+    const listing = /^-[ \t]+ccr-retrieve:[ \t]+Tools:[ \t]+omniroute_ccr_retrieve(?:[ \t(,]|$)/m
+    if (!listing.test(finder.description)) continue
+    const caller = functions.find(fn => fn?.name === `${prefix[1] || ""}call_tool`)
+    const fields = (caller?.parameters ?? caller?.input_schema ?? caller?.inputSchema)?.properties
+    if (fields?.name?.type !== "string" || fields?.arguments?.type !== "object") continue
+    return { mode: "indirect", callHint: `call ${caller.name} with name "ccr-retrieve__omniroute_ccr_retrieve" and arguments { hash }` }
+  }
+  return null
+}
+
 /**
  * 统一的取回能力判定。
  * 返回 { mode: "direct" | "indirect" | "deferred" | "none", callHint?, toolName? }。
@@ -353,12 +402,18 @@ export function callerAdvertisesDeferredRetrieve(body) {
  * @param {string} agent 宿主上报的 agent 名（间接可达白名单用）
  */
 export function detectRetrieveCapability(body, agent) {
+  if (!permitsRetrieve(body)) return { mode: "none" }
   if (callerSupportsDirectRetrieve(body)) return { mode: "direct" }
+  const codex = (agent || "").trim().toLowerCase() === "codex"
+  const eager = codex ? codexEagerRetrieve(body) : null
+  if (eager) return { mode: "direct", toolName: eager, callHint: `call \`${eager}\` with the exact hash for original text` }
+  const hub = magpieHubRetrieve(body)
+  if (hub) return hub
   const indirect = callerReachesRetrieveIndirectly(body, agent)
   if (indirect) return { mode: "indirect", callHint: indirect.callHint }
   // A compact Codex summary supplies less evidence than an explicit tool listing.
   const deferred = callerAdvertisesDeferredRetrieve(body) ||
-    ((agent || "").trim().toLowerCase() === "codex" ? codexDeferredNamespaceRetrieve(body) : null)
+    (codex ? codexDeferredNamespaceRetrieve(body) : null)
   if (deferred) return { mode: "deferred", callHint: deferred.callHint, toolName: deferred.toolName }
   return { mode: "none" }
 }

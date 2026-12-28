@@ -48,7 +48,8 @@ export const ENGINES = [
     description:
       "Lossless — elides only text already sent earlier in the same session; nothing is summarized or dropped. Negligible latency overhead.",
     why: "同一会话里已经发过的文本，后面再出现就换成引用；不总结也不丢内容。",
-    stackPriority: 3,
+    // Dedup may only reference originals that CCR has left in the body.
+    stackPriority: 4,
     lossy: false,
     cacheImpact: "low",
     isSingleMode: false,
@@ -73,7 +74,7 @@ export const ENGINES = [
       "Lossless — replaces large repeated/contiguous blocks with content-addressed references instead of deleting them; the original content stays retrievable.",
     why: "把大的重复或连续块换成内容寻址引用，原文仍可取回。",
     note: "CCR 处理历史 user/assistant 消息中达到大小阈值的文本块，将其换成可取回原文的引用；system 指令与工具输出除外，默认保护当前轮。请勿同时使用其他会对同一批历史消息进行压缩、摘要或指针替换的工具或插件，同一份内容请选择一套方案。重复改写可能使引用或取回链路失效，导致原文无法完整恢复。",
-    stackPriority: 4,
+    stackPriority: 3,
     lossy: false,
     cacheImpact: "low",
     isSingleMode: false,

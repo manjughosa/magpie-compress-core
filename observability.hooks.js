@@ -66,7 +66,9 @@ export async function onRequest(body, ctx) {
     if (conversationView(body, ctx.protocol)?.segments?.some((s) => s.role === "system" && typeof s.text === "string" && s.text.includes("[compress-core-llm-internal]"))) {
       return body
     }
-    const before = clone(body)
+    // The hook only commits to body after persistence and telemetry. Reuse it
+    // for the before image instead of deep-copying the entire request twice.
+    const before = body
     const working = clone(body)
     const ccr = ccrStoreHandle()
     await ccr.ready
@@ -79,6 +81,9 @@ export async function onRequest(body, ctx) {
     }
     record.id = randomUUID()
     record.type = "request"
+    if (ctx.kind === "subagent" || ctx.kind === "collab_spawn" || ctx.kind === "memory_consolidation") {
+      record.requestKind = ctx.kind
+    }
     record.session = record.session ? `sha256:${hash(record.session)}` : ""
     record.beforeSha256 = createHash("sha256").update(JSON.stringify(before)).digest("hex")
     const anyHit = Array.isArray(record.strategies) && record.strategies.some((s) => s.status === "hit")
