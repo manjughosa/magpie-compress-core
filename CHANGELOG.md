@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.19 — 2026-12-28
+
+- **CCR retrieval handling & tool restriction guards**: honor `tool_choice` (`none`, forced unrelated functions, `allowed_tools`), MCP `allowed_tools`, and Gemini `functionCallingConfig.mode === "NONE"` before folding; recognize Codex Responses Lite leading `additional_tools` (`direct`), Magpie Hub `find_tools`/`call_tool` (`indirect`), Antigravity `<mcp_servers>` `magpie` sections, and clipped `mcp__magpie` deferred namespace tails. Thanks to arrry-07 (#10).
+- **CCR before session-dedup**: swap `ccr` (`stackPriority: 3`) ahead of `session-dedup` (`4`) so dedup only references text that survived CCR folding and newly retrieved CCR tool results remain readable.
+- **Per-model strategy exclusions & store/hook hardening**: add opt-in `modelStrategyDenylist` (full case-insensitive model identifier matching, telemetry reason `model_denylist`), linear `Map` merging for `retrievalCounts` under the store lock, stricter `guardPreservedSegments` restore validation, `requestKind` telemetry, and reused `before` snapshots in `observability.hooks.js`.
+- **Preserved-system scoping & gate alignment**: scope CCR inline retrieval hints strictly to `preserve.system: true` (keeping `[CCR protocol]` injection when only `preserve.lastTurns` is set), forward the unmasked body snapshot to `session-dedup` so its fuzzy gate stays aligned with CCR, strip trailing inline hints in `restoreCcr()`, and bump page static asset `?v=0.5.19`.
+
 ## 0.5.18 — 2026-12-14
 
 - **Cross-protocol & CLI envelope flattening**: expand `rtk`, `leanctx-structured`, `headroom`, and `ionizer` across Chat, Anthropic, Responses, and Gemini, and enhance `adapter.js` (`splitToolEnvelope`) to unwrap Codex `Chunk ID:` + optional `Warning: truncated output` / `Total output lines` headers as well as Agy `Command exited ... Command output:` and `Showing lines ...` sequential line-number prefixes. Raise `headroom.stackPriority` to `8` ahead of `rtk` and normalize key ordering in `pipeline.js` (`canonicalValue`) for lossless round-trip checks.
