@@ -1516,17 +1516,17 @@
     stats.durationMs = r.durationMs;
     return stats;
   }
-  function applySessionDedup(body, stepConfig, agent) {
+  function applySessionDedup(body, stepConfig, agent, original) {
     stepConfig = stepConfig || {};
     if (stepConfig["enabled"] === false) return { body, compressed: false, stats: null };
     const messages = body["messages"];
     if (!Array.isArray(messages) || messages.length === 0) return { body, compressed: false, stats: null };
-    const r = compressMessages(messages, stepConfig, callerCanRetrieve(body, agent));
+    const r = compressMessages(messages, stepConfig, callerCanRetrieve(original ?? body, agent));
     if (!r.compressed) return { ...r, body };
     const newBody = { ...body, messages: r.messages };
     return { ...r, body: newBody, stats: finishStats(r, body, newBody) };
   }
-  function applySessionDedupSegments(body, ctx, stepConfig) {
+  function applySessionDedupSegments(body, ctx, stepConfig, original) {
     stepConfig = stepConfig || {};
     if (stepConfig["enabled"] === false) return { body, compressed: false, stats: null };
     const view = conversationView(body, ctx && ctx.protocol);
@@ -1534,7 +1534,7 @@
     const segments = view.segments.filter((seg) => seg.index >= 0);
     if (segments.length === 0) return { body, compressed: false, stats: null };
     const messages = segments.map((seg) => ({ role: seg.role, content: seg.text }));
-    const r = compressMessages(messages, stepConfig, callerCanRetrieve(body, ctx && ctx.agent));
+    const r = compressMessages(messages, stepConfig, callerCanRetrieve(original ?? body, ctx && ctx.agent));
     if (!r.compressed) return { ...r, body };
     for (let i = 0; i < segments.length; i++) segments[i].set(r.messages[i].content);
     return { ...r, body, stats: finishStats(r, { messages }, { messages: r.messages }) };
@@ -1571,10 +1571,11 @@
       defaultValue: false
     }
   ];
-  function apply2(body, ctx, cfg) {
+  function apply2(body, ctx, cfg, guardInfo) {
     if (!body || typeof body !== "object") return false;
+    const original = guardInfo && typeof guardInfo === "object" && "original" in guardInfo ? guardInfo.original : guardInfo;
     const hasMessages = Array.isArray(body.messages) && body.messages.length > 0;
-    const r = hasMessages ? applySessionDedup(body, cfg, ctx && ctx.agent) : applySessionDedupSegments(body, ctx, cfg);
+    const r = hasMessages ? applySessionDedup(body, cfg, ctx && ctx.agent, original) : applySessionDedupSegments(body, ctx, cfg, original);
     if (!r.compressed) return false;
     if (hasMessages) body.messages = r.body.messages;
     if (ctx && ctx.state) {
@@ -8667,7 +8668,7 @@ ${GCF_FENCE_CLOSE}`;
   function restoreCcr(text, map) {
     if (!map) return text;
     return text.replace(
-      /\[CCR retrieve hash=([0-9a-f]{24}) chars=\d+\]/g,
+      /\[CCR retrieve hash=([0-9a-f]{24}) chars=\d+\](?: \(only if the current task needs details absent from the visible text, [^\r\n]*\)(?=$))?/g,
       (whole, hash) => typeof map[hash] === "string" ? map[hash] : whole
     );
   }
@@ -8893,7 +8894,8 @@ ${GCF_FENCE_CLOSE}`;
     }
     const originals = segments.map((s) => s.text);
     const corpus = minRepeat > 1 ? originals.join("\n") : "";
-    const inlineHint = opts.original && cfg.requireRetrieveTool !== false ? `only if the current task needs details absent from the visible text, ${indirectHint || `call ${CCR_RETRIEVE_TOOL_NAME} with the exact hash for original text`}` : null;
+    const useInlineHint = opts.preserveSystem !== void 0 ? opts.preserveSystem === true : Boolean(opts.original);
+    const inlineHint = useInlineHint && cfg.requireRetrieveTool !== false ? `only if the current task needs details absent from the visible text, ${indirectHint || `call ${CCR_RETRIEVE_TOOL_NAME} with the exact hash for original text`}` : null;
     const replaceOpts = { minChars, minBlockBytes, minRepeat, corpus, principalId, rampFactor, inlineHint };
     const map = {};
     const replacements = [];
@@ -8939,12 +8941,16 @@ ${GCF_FENCE_CLOSE}`;
     const stats = makeStats(originalChars, newChars, Math.round(Date.now() - start), replacedCount);
     return { body, compressed: true, stats, replacedCount, map, replacements, store, retrievalMode, inlineHint };
   }
-  function apply12(body, ctx, cfg, original) {
+  function apply12(body, ctx, cfg, guardInfo) {
     try {
       if (!body || typeof body !== "object") return false;
       const ctxObj = ctx || {};
+      const isGuardMeta = guardInfo && typeof guardInfo === "object" && ("preserveSystem" in guardInfo || "original" in guardInfo);
+      const original = isGuardMeta ? guardInfo.original : guardInfo;
+      const preserveSystem = isGuardMeta ? guardInfo.preserveSystem : void 0;
       const r = applyCcr(body, cfg, {
         original,
+        preserveSystem,
         protocol: ctxObj.protocol,
         agent: ctxObj.agent,
         principalId: cfg && cfg.principalId || void 0,
@@ -10758,7 +10764,8 @@ ${GCF_FENCE_CLOSE}`;
       const stateSnapshot = clone(ctx.state);
       try {
         const cfg = engineConfig(engine, options);
-        const changed = engine.apply(body, ctx, cfg, engine.id === "ccr" ? guard.original : void 0) === true;
+        const guardMeta = engine.id === "ccr" || engine.id === "session-dedup" ? { original: guard.original, preserveSystem: guard.plan.system } : void 0;
+        const changed = engine.apply(body, ctx, cfg, guardMeta) === true;
         if (engine.id === "ccr" && ctx.state && ctx.state.ccrRetrievalMode) {
           record.retrieval = ctx.state.ccrRetrievalMode;
         }

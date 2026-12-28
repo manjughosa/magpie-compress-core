@@ -404,7 +404,10 @@ export function runPipeline(body, ctx, options = {}, beforeBody = null) {
     const stateSnapshot = clone(ctx.state)
     try {
       const cfg = engineConfig(engine, options)
-      const changed = engine.apply(body, ctx, cfg, engine.id === "ccr" ? guard.original : undefined) === true
+      const guardMeta = engine.id === "ccr" || engine.id === "session-dedup"
+        ? { original: guard.original, preserveSystem: guard.plan.system }
+        : undefined
+      const changed = engine.apply(body, ctx, cfg, guardMeta) === true
       // ccr 的能力判定结果（direct / indirect / deferred / gate_off）。客户端升级把
       // 门控掀掉时，这一行会直接出现在 requests.jsonl 里，不用再靠猜。
       if (engine.id === "ccr" && ctx.state && ctx.state.ccrRetrievalMode) {

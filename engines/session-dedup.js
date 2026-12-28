@@ -507,13 +507,13 @@ function finishStats(r, originalBody, compressedBody) {
   return stats
 }
 
-export function applySessionDedup(body, stepConfig, agent) {
+export function applySessionDedup(body, stepConfig, agent, original) {
   stepConfig = stepConfig || {}
   if (stepConfig["enabled"] === false) return { body, compressed: false, stats: null }
   const messages = body["messages"]
   if (!Array.isArray(messages) || messages.length === 0) return { body, compressed: false, stats: null }
 
-  const r = compressMessages(messages, stepConfig, callerCanRetrieve(body, agent))
+  const r = compressMessages(messages, stepConfig, callerCanRetrieve(original ?? body, agent))
   if (!r.compressed) return { ...r, body }
   const newBody = { ...body, messages: r.messages }
   return { ...r, body: newBody, stats: finishStats(r, body, newBody) }
@@ -521,7 +521,7 @@ export function applySessionDedup(body, stepConfig, agent) {
 
 // Responses / Gemini 没有 messages 数组。把 adapter 的非 system 文本段映射成临时消息，
 // 跑同一份 exact/fuzzy 算法，再按 segment.set 写回；不维护第二套协议遍历或压缩逻辑。
-function applySessionDedupSegments(body, ctx, stepConfig) {
+function applySessionDedupSegments(body, ctx, stepConfig, original) {
   stepConfig = stepConfig || {}
   if (stepConfig["enabled"] === false) return { body, compressed: false, stats: null }
   const view = conversationView(body, ctx && ctx.protocol)
@@ -529,7 +529,7 @@ function applySessionDedupSegments(body, ctx, stepConfig) {
   const segments = view.segments.filter(seg => seg.index >= 0)
   if (segments.length === 0) return { body, compressed: false, stats: null }
   const messages = segments.map(seg => ({ role: seg.role, content: seg.text }))
-  const r = compressMessages(messages, stepConfig, callerCanRetrieve(body, ctx && ctx.agent))
+  const r = compressMessages(messages, stepConfig, callerCanRetrieve(original ?? body, ctx && ctx.agent))
   if (!r.compressed) return { ...r, body }
   for (let i = 0; i < segments.length; i++) segments[i].set(r.messages[i].content)
   return { ...r, body, stats: finishStats(r, { messages }, { messages: r.messages }) }
@@ -583,12 +583,15 @@ export const configSchema = [
   },
 ]
 
-export function apply(body, ctx, cfg) {
+export function apply(body, ctx, cfg, guardInfo) {
   if (!body || typeof body !== "object") return false
+  const original = guardInfo && typeof guardInfo === "object" && "original" in guardInfo
+    ? guardInfo.original
+    : guardInfo
   const hasMessages = Array.isArray(body.messages) && body.messages.length > 0
   const r = hasMessages
-    ? applySessionDedup(body, cfg, ctx && ctx.agent)
-    : applySessionDedupSegments(body, ctx, cfg)
+    ? applySessionDedup(body, cfg, ctx && ctx.agent, original)
+    : applySessionDedupSegments(body, ctx, cfg, original)
   if (!r.compressed) return false
   if (hasMessages) body.messages = r.body.messages
   if (ctx && ctx.state) {

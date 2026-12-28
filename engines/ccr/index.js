@@ -386,8 +386,9 @@ export function buildCcrReplacementText(text, marker, inlineHint) {
 /** 把 marker 换回原文（map 来自 ctx.state.ccr）。 */
 export function restoreCcr(text, map) {
   if (!map) return text
-  return text.replace(/\[CCR retrieve hash=([0-9a-f]{24}) chars=\d+\]/g, (whole, hash) =>
-    typeof map[hash] === "string" ? map[hash] : whole
+  return text.replace(
+    /\[CCR retrieve hash=([0-9a-f]{24}) chars=\d+\](?: \(only if the current task needs details absent from the visible text, [^\r\n]*\)(?=$))?/g,
+    (whole, hash) => (typeof map[hash] === "string" ? map[hash] : whole)
   )
 }
 
@@ -689,7 +690,8 @@ export function applyCcr(body, cfg, opts) {
   }
   const originals = segments.map((s) => s.text)
   const corpus = minRepeat > 1 ? originals.join("\n") : ""
-  const inlineHint = opts.original && cfg.requireRetrieveTool !== false
+  const useInlineHint = opts.preserveSystem !== undefined ? opts.preserveSystem === true : Boolean(opts.original)
+  const inlineHint = useInlineHint && cfg.requireRetrieveTool !== false
     ? `only if the current task needs details absent from the visible text, ${indirectHint || `call ${CCR_RETRIEVE_TOOL_NAME} with the exact hash for original text`}`
     : null
   const replaceOpts = { minChars, minBlockBytes, minRepeat, corpus, principalId, rampFactor, inlineHint }
@@ -750,12 +752,17 @@ export function applyCcr(body, cfg, opts) {
 
 // ─── 中间件引擎包装 ─────────────────────────────────────────────────────────
 
-export function apply(body, ctx, cfg, original) {
+export function apply(body, ctx, cfg, guardInfo) {
   try {
     if (!body || typeof body !== "object") return false
     const ctxObj = ctx || {}
+    const isGuardMeta = guardInfo && typeof guardInfo === "object" &&
+      ("preserveSystem" in guardInfo || "original" in guardInfo)
+    const original = isGuardMeta ? guardInfo.original : guardInfo
+    const preserveSystem = isGuardMeta ? guardInfo.preserveSystem : undefined
     const r = applyCcr(body, cfg, {
       original,
+      preserveSystem,
       protocol: ctxObj.protocol,
       agent: ctxObj.agent,
       principalId: (cfg && cfg.principalId) || undefined, // 不能用 session：retrieve server 看不到会话，查的是 anon 区

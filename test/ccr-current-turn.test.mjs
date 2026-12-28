@@ -2,7 +2,7 @@
 // Exercise the real engine and pipeline with synthetic Markdown tables only.
 import { check } from "./helpers.mjs"
 import { conversationView } from "../adapter.js"
-import { applyCcr, configSchema, hashContent, makeStore, retrieveBlock } from "../engines/ccr/index.js"
+import { applyCcr, buildCcrMarker, buildCcrReplacementText, configSchema, hashContent, makeStore, restoreCcr, retrieveBlock } from "../engines/ccr/index.js"
 import { runPipeline, DEFAULT_STRATEGIES } from "../pipeline.js"
 
 export const name = "ccr-current-turn"
@@ -152,5 +152,52 @@ export async function run() {
       check(`${label} usable reference`, report.savedBytes > 0 && folded.includes(hashContent(OLD)) &&
         folded.includes("omniroute_ccr_retrieve") && retrieveBlock(store, hashContent(OLD)) === OLD)
     }
+  }
+
+  // CT-13: preserve.lastTurns without preserve.system must keep [CCR protocol] injection
+  // instead of forcing per-marker inline hints.
+  {
+    const body = messages("chat", [["user", OLD], ["assistant", "ack"], ["user", "mid"], ["assistant", "ok"], ["user", CURRENT]])
+    const store = makeStore()
+    const report = runPipeline(body, { protocol: "chat", agent: "claude", ccrStore: store }, ccrOnly({}, { system: false, lastTurns: 1 }))
+    const row = report.strategies.find(entry => entry.id === "ccr")
+    const folded = userTexts(body, "chat")[0]
+    check("CT-13 lastTurns without preserve.system injects [CCR protocol] and omits inlineHint",
+      row.status === "hit" && !report.failOpen && !report.preserved.rolledBack &&
+      body.messages[0].role === "system" && body.messages[0].content.includes("[CCR protocol]") &&
+      folded.includes(`[CCR retrieve hash=${hashContent(OLD)}`) && !folded.includes("only if the current task needs"))
+  }
+
+  // CT-14: preserve.system must also pass the unmasked body to session-dedup's retrieve gate.
+  {
+    const first = "alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima mike november oscar papa quebec romeo sierra tango"
+    const second = first.replace("kilo", "kiloX")
+    const decl = "Deferred tools:\nmcp__magpie__ccr_retrieve__omniroute_ccr_retrieve"
+    const body = {
+      system: decl,
+      messages: [
+        { role: "user", content: first },
+        { role: "assistant", content: "ok" },
+        { role: "user", content: second },
+      ],
+    }
+    const ctx = { protocol: "anthropic", agent: "claude", state: {} }
+    const report = runPipeline(body, ctx, {
+      preserve: { system: true },
+      strategies: Object.fromEntries(Object.keys(DEFAULT_STRATEGIES).map(id => [
+        id, id === "session-dedup" ? { enabled: true, fuzzy: { enabled: true, minJaccard: 0.7 } } : false,
+      ])),
+    })
+    check("CT-14 session-dedup fuzzy sees unmasked deferred contract under preserve.system",
+      report.strategies.find(s => s.id === "session-dedup")?.status === "hit" &&
+      ctx.state.sessionDedup?.fuzzyCount === 1 && body.system === decl && !report.preserved.rolledBack && !report.failOpen)
+  }
+
+  // CT-15: restoreCcr strips trailing inlineHint (including nested parentheses).
+  {
+    const h = hashContent(OLD)
+    const hint = "only if the current task needs details absent from the visible text, from your code tool (e.g. `eval`), call `tool.mcp__ccr_retrieve_omniroute_ccr_retrieve({ hash })`"
+    const replaced = buildCcrReplacementText(OLD, buildCcrMarker(h, OLD.length), hint)
+    check("CT-15 restoreCcr removes trailing inlineHint", restoreCcr(replaced, { [h]: OLD }).endsWith(OLD))
   }
 }
